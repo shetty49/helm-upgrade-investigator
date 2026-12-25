@@ -137,6 +137,33 @@ public class InvestigatorTest {
         assertEquals(2, clusterProcess(target, "wrong-name"));
     }
 
+    @Test public void readsCrdFromOptInLiveCluster() throws Exception {
+        String context = System.getenv("HELM_INSPECTOR_TEST_CONTEXT");
+        org.junit.Assume.assumeTrue(context != null && !context.trim().isEmpty());
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        ByteArrayOutputStream errors = new ByteArrayOutputStream();
+        int exit = Main.run(new String[]{"--target", "examples/after.yaml", "--context", context, "--format", "json"},
+                new PrintStream(output), new PrintStream(errors));
+        String text = output.toString("UTF-8");
+        assertEquals(errors.toString("UTF-8"), 3, exit);
+        assertTrue(text, text.contains("VERSION_REMOVED"));
+        assertTrue(text, text.contains("STORED_VERSION_REMOVED"));
+        assertTrue(text, text.contains("STORAGE_VERSION_CHANGED"));
+        assertTrue(text, text.contains("SCHEMA_TYPE_CHANGED"));
+        assertTrue(text, text.contains("SCHEMA_REQUIRED_ADDED"));
+        assertFalse(text, text.contains("STORED_VERSIONS_UNKNOWN"));
+
+        Path missing = file("missing.yaml", crd(version("v1", true, true, "string", null), null)
+                .replace("widgets.example.com", "missing-widgets.example.com"));
+        output.reset();
+        errors.reset();
+        exit = Main.run(new String[]{"--target", missing.toString(), "--context", context, "--format", "json"},
+                new PrintStream(output), new PrintStream(errors));
+        text = output.toString("UTF-8");
+        assertEquals(errors.toString("UTF-8"), 3, exit);
+        assertTrue(text, text.contains("NOT_INSTALLED"));
+    }
+
     @Test public void discoversUnpackedAndPackagedSubchartsWithUnknownEnablement() throws Exception {
         Path chart = temp.newFolder("chart").toPath();
         Files.write(chart.resolve("Chart.yaml"), "name: root\n".getBytes(StandardCharsets.UTF_8));

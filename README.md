@@ -26,6 +26,15 @@ This runs `kubectl get crd` for each target CRD and makes no cluster changes. On
 
 Successful `kubectl` diagnostics are included as `UNKNOWN` findings; command failures are reported as errors. Review diagnostics and reports before sharing them, as they may contain environment details.
 
+For the optional live-cluster integration test, install `examples/before.yaml` as a CRD in a disposable test cluster, then run:
+
+```sh
+KUBECONFIG=/path/to/test-kubeconfig HELM_INSPECTOR_TEST_CONTEXT=your-test-context \
+  mvn -Dtest=InvestigatorTest#readsCrdFromOptInLiveCluster test
+```
+
+The test only reads the cluster; setting up and removing the test CRD are separate operations. Never install test CRDs in a production cluster.
+
 ## Findings and limitations
 
 The checker reports changed specs, removed or unserved API versions, storage version and conversion changes, removed stored versions, and selected OpenAPI schema changes (property removal, property type changes, and newly required fields). It also reports missing information and incomplete chart coverage as `UNKNOWN`. Chart CRDs under `crds/` have special Helm lifecycle behavior; templated CRDs can behave differently.
