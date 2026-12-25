@@ -13,7 +13,7 @@ java -jar target/helm-upgrade-investigator-0.1.0-SNAPSHOT.jar \
   --baseline examples/before.yaml --target examples/after.yaml
 ```
 
-Inputs are a CRD YAML/JSON file (multiple YAML documents supported) or an unpacked Helm chart directory containing `Chart.yaml`. For a chart directory, **only the root `crds/` directory is read**. Chart templates, subcharts, hooks, external managers and packaged charts are not analyzed.
+Inputs are a CRD YAML/JSON file (multiple YAML documents supported) or an unpacked Helm chart directory containing `Chart.yaml`. The checker reads the root `crds/` directory and CRDs from bundled subcharts in `charts/`, including `.tgz` subchart archives. It does not evaluate dependency conditions, tags or values, so subchart enablement is unknown and related findings are conditional. It does not render templates or run hooks. A top-level `.tgz` must be unpacked first.
 
 To compare target CRDs against a cluster, provide an explicit context:
 
@@ -34,9 +34,11 @@ JSON output includes `schemaVersion`, `mode`, input paths, `targetCrdCount`, `fi
 
 Exit codes:
 
-- `0`: no warnings detected; unknowns may still exist.
-- `1`: one or more warnings detected.
+- `0`: no warnings or unknowns detected, or unknowns explicitly allowed.
+- `1`: one or more warnings and no unknowns, or unknowns explicitly allowed.
 - `2`: invalid input, permissions, tool failure, or another execution error.
-- `3`: unknowns detected when `--fail-on-unknown` is set (takes precedence over warnings).
+- `3`: unknowns detected (takes precedence over warnings).
+
+Use `--allow-unknown` only when intentionally accepting incomplete analysis; it restores exit codes `0` or `1` for reports containing unknowns. `--fail-on-unknown` remains accepted and is now the default. Since every report currently includes an analysis-scope unknown, the default exit code is always `3` for successful analyses. These codes are not safety guarantees.
 
 No telemetry, AI provider, or automatic upgrade is included. This project is not affiliated with Helm or Kubernetes.

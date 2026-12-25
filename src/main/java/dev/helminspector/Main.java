@@ -10,7 +10,7 @@ import java.util.Map;
 public final class Main {
     private static final String USAGE = "Usage: java -jar helm-upgrade-investigator.jar "
             + "--target <chart-directory|crd.yaml> (--baseline <chart-directory|crd.yaml> | --context <kube-context>) "
-            + "[--format text|json] [--fail-on-unknown]";
+            + "[--format text|json] [--fail-on-unknown | --allow-unknown]";
 
     public static void main(String[] args) {
         System.exit(run(args, System.out, System.err));
@@ -24,6 +24,7 @@ public final class Main {
             }
             Map<String, String> options = new LinkedHashMap<String, String>();
             boolean failOnUnknown = false;
+            boolean allowUnknown = false;
             for (int i = 0; i < args.length; i++) {
                 String arg = args[i];
                 if ("--fail-on-unknown".equals(arg)) {
@@ -31,6 +32,11 @@ public final class Main {
                         throw new IllegalArgumentException("Duplicate option: " + arg);
                     }
                     failOnUnknown = true;
+                } else if ("--allow-unknown".equals(arg)) {
+                    if (allowUnknown) {
+                        throw new IllegalArgumentException("Duplicate option: " + arg);
+                    }
+                    allowUnknown = true;
                 } else if ("--target".equals(arg) || "--baseline".equals(arg) || "--context".equals(arg) || "--format".equals(arg)) {
                     if (options.containsKey(arg) || i + 1 >= args.length || args[i + 1].startsWith("--")) {
                         throw new IllegalArgumentException("Missing value or duplicate option: " + arg);
@@ -39,6 +45,9 @@ public final class Main {
                 } else {
                     throw new IllegalArgumentException("Unknown option: " + arg);
                 }
+            }
+            if (failOnUnknown && allowUnknown) {
+                throw new IllegalArgumentException("--fail-on-unknown and --allow-unknown cannot be combined.");
             }
             if (!options.containsKey("--target") || options.containsKey("--baseline") == options.containsKey("--context")) {
                 throw new IllegalArgumentException("Specify --target and exactly one of --baseline or --context.");
@@ -85,7 +94,7 @@ public final class Main {
                 }
                 out.println("No upgrade safety guarantee. No changes were made.");
             }
-            if (failOnUnknown && unknowns) {
+            if (!allowUnknown && unknowns) {
                 return 3;
             }
             return warnings ? 1 : 0;

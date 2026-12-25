@@ -8,7 +8,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.io.InputStream;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.List;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
+import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -101,11 +106,18 @@ public class InvestigatorTest {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         ByteArrayOutputStream errors = new ByteArrayOutputStream();
         String[] args = {"--target", newInput.toString(), "--baseline", oldInput.toString(), "--format", "json"};
-        assertEquals(0, Main.run(args, new PrintStream(output), new PrintStream(errors)));
+        assertEquals(3, Main.run(args, new PrintStream(output), new PrintStream(errors)));
         assertTrue(output.toString("UTF-8").contains("\"complete\" : false"));
         assertTrue(output.toString("UTF-8").contains("STORED_VERSIONS_UNKNOWN"));
         String[] strict = {"--target", newInput.toString(), "--baseline", oldInput.toString(), "--fail-on-unknown"};
         assertEquals(3, Main.run(strict, new PrintStream(output), new PrintStream(errors)));
+        String[] allowed = {"--target", newInput.toString(), "--baseline", oldInput.toString(), "--allow-unknown"};
+        assertEquals(0, Main.run(allowed, new PrintStream(output), new PrintStream(errors)));
+        Path changed = file("changed.yaml", crd(version("v1", true, true, "integer", null), null));
+        String[] warningsAllowed = {"--target", changed.toString(), "--baseline", oldInput.toString(), "--allow-unknown"};
+        assertEquals(1, Main.run(warningsAllowed, new PrintStream(output), new PrintStream(errors)));
+        String[] conflicting = {"--target", newInput.toString(), "--baseline", oldInput.toString(), "--allow-unknown", "--fail-on-unknown"};
+        assertEquals(2, Main.run(conflicting, new PrintStream(output), new PrintStream(errors)));
         assertEquals(2, Main.run(new String[]{"--target", "missing"}, new PrintStream(output), new PrintStream(errors)));
     }
 
@@ -117,9 +129,82 @@ public class InvestigatorTest {
         }
         assertTrue(kubectl.toFile().setExecutable(true));
         Path target = file("target.yaml", crd(version("v1", true, true, "integer", null), null));
-        assertEquals(1, clusterProcess(target, "fixture"));
-        assertEquals(0, clusterProcess(target, "missing"));
+        assertEquals(3, clusterProcess(target, "fixture"));
+        assertEquals(3, clusterProcess(target, "missing"));
         assertEquals(2, clusterProcess(target, "forbidden"));
+    }
+
+    @Test public void discoversUnpackedAndPackagedSubchartsWithUnknownEnablement() throws Exception {
+        Path chart = temp.newFolder("chart").toPath();
+        Files.write(chart.resolve("Chart.yaml"), "name: root\n".getBytes(StandardCharsets.UTF_8));
+        Path subchart = chart.resolve("charts/unpacked");
+        Files.createDirectories(subchart.resolve("crds"));
+        Files.write(subchart.resolve("Chart.yaml"), "name: unpacked\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(subchart.resolve("crds/one.yaml"), crd(version("v1", true, true, "string", null), null).getBytes(StandardCharsets.UTF_8));
+        Map<String, byte[]> archive = new LinkedHashMap<String, byte[]>();
+        archive.put("packed/Chart.yaml", "name: packed\n".getBytes(StandardCharsets.UTF_8));
+        archive.put("packed/crds/two.yaml", crd(version("v1", true, true, "string", null), null)
+                .replace("widgets.example.com", "gadgets.example.com").getBytes(StandardCharsets.UTF_8));
+        Files.write(chart.resolve("charts/packed.tgz"), archive(archive));
+        Input input = Input.read(chart);
+        assertTrue(input.crds.containsKey("widgets.example.com"));
+        assertTrue(input.crds.containsKey("gadgets.example.com"));
+        assertEquals(2, input.crds.size());
+        int unknowns = 0;
+        for (Finding finding : input.limitations) {
+            if ("SUBCHART_ENABLEMENT_UNKNOWN".equals(finding.code)) unknowns++;
+        }
+        assertEquals(2, unknowns);
+    }
+
+    @Test public void rejectsUnsafePackagedSubchartPaths() throws Exception {
+        Path chart = temp.newFolder("chart").toPath();
+        Files.write(chart.resolve("Chart.yaml"), "name: root\n".getBytes(StandardCharsets.UTF_8));
+        Files.createDirectory(chart.resolve("charts"));
+        Map<String, byte[]> archive = new LinkedHashMap<String, byte[]>();
+        archive.put("packed/Chart.yaml", "name: packed\n".getBytes(StandardCharsets.UTF_8));
+        archive.put("../outside.yaml", "bad".getBytes(StandardCharsets.UTF_8));
+        Files.write(chart.resolve("charts/packed.tgz"), archive(archive));
+        try {
+            Input.read(chart);
+            fail("unsafe archive paths must fail");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("unsafe archive path"));
+        }
+    }
+
+    @Test public void discoversNestedPackagedSubcharts() throws Exception {
+        Path chart = temp.newFolder("chart").toPath();
+        Files.write(chart.resolve("Chart.yaml"), "name: root\n".getBytes(StandardCharsets.UTF_8));
+        Files.createDirectory(chart.resolve("charts"));
+        Map<String, byte[]> nested = new LinkedHashMap<String, byte[]>();
+        nested.put("nested/Chart.yaml", "name: nested\n".getBytes(StandardCharsets.UTF_8));
+        nested.put("nested/crds/widget.yaml", crd(version("v1", true, true, "string", null), null).getBytes(StandardCharsets.UTF_8));
+        Map<String, byte[]> parent = new LinkedHashMap<String, byte[]>();
+        parent.put("parent/Chart.yaml", "name: parent\n".getBytes(StandardCharsets.UTF_8));
+        parent.put("parent/charts/nested.tgz", archive(nested));
+        Files.write(chart.resolve("charts/parent.tgz"), archive(parent));
+        Input input = Input.read(chart);
+        assertTrue(input.crds.containsKey("widgets.example.com"));
+        int unknowns = 0;
+        for (Finding finding : input.limitations) {
+            if ("SUBCHART_ENABLEMENT_UNKNOWN".equals(finding.code)) unknowns++;
+        }
+        assertEquals(2, unknowns);
+    }
+
+    private byte[] archive(Map<String, byte[]> files) throws Exception {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        try (TarArchiveOutputStream tar = new TarArchiveOutputStream(new GzipCompressorOutputStream(output))) {
+            for (Map.Entry<String, byte[]> file : files.entrySet()) {
+                TarArchiveEntry entry = new TarArchiveEntry(file.getKey());
+                entry.setSize(file.getValue().length);
+                tar.putArchiveEntry(entry);
+                tar.write(file.getValue());
+                tar.closeArchiveEntry();
+            }
+        }
+        return output.toByteArray();
     }
 
     private int clusterProcess(Path target, String context) throws Exception {
