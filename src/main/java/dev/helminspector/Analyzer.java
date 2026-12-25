@@ -1,0 +1,146 @@
+package dev.helminspector;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+final class Analyzer {
+    private final List<Finding> findings = new ArrayList<Finding>();
+
+    List<Finding> compare(Input baseline, Input target, boolean live) {
+        findings.addAll(baseline.limitations);
+        findings.addAll(target.limitations);
+        findings.add(new Finding("UNKNOWN", "ANALYSIS_SCOPE", null,
+                "Only selected version, conversion and schema changes are checked; compatibility, migration, hooks and runtime behavior are not proven."));
+        if (target.crds.isEmpty()) {
+            findings.add(new Finding("UNKNOWN", "NO_TARGET_CRDS", null, "No supported target CRDs were found."));
+        }
+        for (Crd next : target.crds.values()) {
+            Crd previous = baseline.crds.get(next.name);
+            if (previous == null) {
+                add("UNKNOWN", live ? "NOT_INSTALLED" : "BASELINE_MISSING", next.name,
+                        live ? "CRD was not found in the selected cluster; installation depends on the upgrade workflow."
+                                : "CRD is absent from the supplied baseline; its live installation state is unknown.");
+                continue;
+            }
+            if (!previous.spec.equals(next.spec)) {
+                add("WARNING", "SPEC_CHANGED", next.name,
+                        "CRD specs differ. Differences can include defaults or ordering; review the target against the live CRD.");
+                if ("chart-crds".equals(next.origin)) {
+                    add("WARNING", "HELM_CRDS_LIFECYCLE", next.name,
+                            "Target is in the chart's crds/ directory. Helm does not upgrade existing CRDs through this mechanism; external tooling or hooks may act separately.");
+                }
+            }
+            if (!previous.storageVersion().equals(next.storageVersion())) {
+                add("WARNING", "STORAGE_VERSION_CHANGED", next.name,
+                        "Storage version changes from " + previous.storageVersion() + " to " + next.storageVersion()
+                                + "; existing objects require a separate migration.");
+            }
+            if (!java.util.Objects.equals(previous.spec.get("conversion"), next.spec.get("conversion"))) {
+                add("WARNING", "CONVERSION_CHANGED", next.name,
+                        "Conversion configuration differs; review webhook availability and version migration.");
+            }
+            for (Map.Entry<String, Map<String, Object>> entry : previous.versions.entrySet()) {
+                String version = entry.getKey();
+                Map<String, Object> nextVersion = next.versions.get(version);
+                if (nextVersion == null) {
+                    add("WARNING", "VERSION_REMOVED", next.name, "Target removes API version " + version + "; verify clients and stored objects are migrated.");
+                } else {
+                    if (Boolean.TRUE.equals(entry.getValue().get("served")) && Boolean.FALSE.equals(nextVersion.get("served"))) {
+                        add("WARNING", "VERSION_NOT_SERVED", next.name, "Target stops serving API version " + version + "; clients using it may fail.");
+                    }
+                    compareSchema(next.name, version, entry.getValue(), nextVersion);
+                }
+            }
+            if (!previous.storedVersionsKnown) {
+                add("UNKNOWN", "STORED_VERSIONS_UNKNOWN", next.name,
+                        "Baseline does not include status.storedVersions; stored-object migration cannot be checked.");
+            } else {
+                for (String version : previous.storedVersions) {
+                    if (!next.versions.containsKey(version)) {
+                        add("WARNING", "STORED_VERSION_REMOVED", next.name,
+                                "Live or supplied status still lists " + version + ", which the target removes. Verify and complete migration before removal.");
+                    }
+                }
+            }
+        }
+        for (Crd previous : baseline.crds.values()) {
+            if (!target.crds.containsKey(previous.name)) {
+                add("UNKNOWN", "TARGET_MISSING", previous.name,
+                        "CRD is absent from target input; this alone does not establish whether it will be deleted.");
+            }
+        }
+        return findings;
+    }
+
+    private void compareSchema(String name, String version, Map<String, Object> before, Map<String, Object> after) {
+        Object oldSchema = before.get("schema");
+        Object newSchema = after.get("schema");
+        if (oldSchema == null || newSchema == null) {
+            add("UNKNOWN", "SCHEMA_MISSING", name, "Schema for " + version + " is missing; compatibility cannot be assessed.");
+            return;
+        }
+        Map<String, Object> oldWrapper = Crd.map(oldSchema, "old schema");
+        Map<String, Object> newWrapper = Crd.map(newSchema, "target schema");
+        if (!(oldWrapper.get("openAPIV3Schema") instanceof Map) || !(newWrapper.get("openAPIV3Schema") instanceof Map)) {
+            add("UNKNOWN", "SCHEMA_MISSING", name, "OpenAPI schema for " + version + " is missing or malformed.");
+            return;
+        }
+        schemaNode(name, version, "$", Crd.map(oldWrapper.get("openAPIV3Schema"), "old OpenAPI schema"),
+                Crd.map(newWrapper.get("openAPIV3Schema"), "target OpenAPI schema"));
+    }
+
+    private void schemaNode(String name, String version, String path, Map<String, Object> before, Map<String, Object> after) {
+        if (before.get("type") != null && after.get("type") != null && !before.get("type").equals(after.get("type"))) {
+            add("WARNING", "SCHEMA_TYPE_CHANGED", name, version + " " + path + ": type changed; existing objects or clients may be incompatible.");
+        }
+        Set<String> oldRequired = stringSet(before.get("required"), "required");
+        Set<String> newRequired = stringSet(after.get("required"), "required");
+        newRequired.removeAll(oldRequired);
+        for (String field : new java.util.TreeSet<String>(newRequired)) {
+            add("WARNING", "SCHEMA_REQUIRED_ADDED", name, version + " " + path + ": field " + field + " is newly required.");
+        }
+        Map<String, Object> oldProperties = properties(before);
+        Map<String, Object> newProperties = properties(after);
+        for (Map.Entry<String, Object> field : oldProperties.entrySet()) {
+            String childPath = path + "." + field.getKey();
+            if (!newProperties.containsKey(field.getKey())) {
+                add("WARNING", "SCHEMA_FIELD_REMOVED", name, version + " " + childPath + ": field is no longer defined; review pruning and compatibility.");
+            } else {
+                schemaNode(name, version, childPath, Crd.map(field.getValue(), "old schema property"),
+                        Crd.map(newProperties.get(field.getKey()), "target schema property"));
+            }
+        }
+        if (before.get("items") instanceof Map && after.get("items") instanceof Map) {
+            schemaNode(name, version, path + "[]", Crd.map(before.get("items"), "old schema items"),
+                    Crd.map(after.get("items"), "target schema items"));
+        }
+    }
+
+    private Map<String, Object> properties(Map<String, Object> schema) {
+        if (!schema.containsKey("properties")) {
+            return java.util.Collections.emptyMap();
+        }
+        return Crd.map(schema.get("properties"), "schema properties");
+    }
+
+    private Set<String> stringSet(Object value, String label) {
+        Set<String> result = new HashSet<String>();
+        if (value == null) {
+            return result;
+        }
+        if (!(value instanceof List)) {
+            throw new IllegalArgumentException("schema " + label + " must be a list");
+        }
+        for (Object item : (List<?>) value) {
+            result.add(Crd.string(item, "schema " + label + " entry"));
+        }
+        return result;
+    }
+
+    private void add(String severity, String code, String resource, String message) {
+        findings.add(new Finding(severity, code, resource, message));
+    }
+}
