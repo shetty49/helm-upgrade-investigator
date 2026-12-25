@@ -130,8 +130,11 @@ public class InvestigatorTest {
         assertTrue(kubectl.toFile().setExecutable(true));
         Path target = file("target.yaml", crd(version("v1", true, true, "integer", null), null));
         assertEquals(3, clusterProcess(target, "fixture"));
+        assertEquals(3, clusterProcess(target, "fixture-warning"));
         assertEquals(3, clusterProcess(target, "missing"));
         assertEquals(2, clusterProcess(target, "forbidden"));
+        assertEquals(2, clusterProcess(target, "bad-json"));
+        assertEquals(2, clusterProcess(target, "wrong-name"));
     }
 
     @Test public void discoversUnpackedAndPackagedSubchartsWithUnknownEnablement() throws Exception {
@@ -193,6 +196,37 @@ public class InvestigatorTest {
         assertEquals(2, unknowns);
     }
 
+    @Test public void oversizedPackagedCrdFailsExplicitly() throws Exception {
+        Path chart = temp.newFolder("chart").toPath();
+        Files.write(chart.resolve("Chart.yaml"), "name: root\n".getBytes(StandardCharsets.UTF_8));
+        Files.createDirectory(chart.resolve("charts"));
+        Map<String, byte[]> archive = new LinkedHashMap<String, byte[]>();
+        archive.put("packed/Chart.yaml", "name: packed\n".getBytes(StandardCharsets.UTF_8));
+        archive.put("packed/crds/large.yaml", new byte[16 * 1024 * 1024 + 1]);
+        Files.write(chart.resolve("charts/packed.tgz"), archive(archive));
+        try {
+            Input.read(chart);
+            fail("oversized CRD archive entry must fail");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("exceeds size limit"));
+        }
+    }
+
+    @Test public void symlinkedCrdIsNotReadAndIsReported() throws Exception {
+        Path chart = temp.newFolder("chart").toPath();
+        Files.write(chart.resolve("Chart.yaml"), "name: root\n".getBytes(StandardCharsets.UTF_8));
+        Files.createDirectory(chart.resolve("crds"));
+        Path external = file("outside.yaml", crd(version("v1", true, true, "string", null), null));
+        try {
+            Files.createSymbolicLink(chart.resolve("crds/link.yaml"), external);
+        } catch (UnsupportedOperationException | java.nio.file.FileSystemException e) {
+            org.junit.Assume.assumeNoException(e);
+        }
+        Input input = Input.read(chart);
+        assertTrue(input.crds.isEmpty());
+        assertTrue(has(input.limitations, "SYMLINK_SKIPPED"));
+    }
+
     private byte[] archive(Map<String, byte[]> files) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         try (TarArchiveOutputStream tar = new TarArchiveOutputStream(new GzipCompressorOutputStream(output))) {
@@ -223,9 +257,14 @@ public class InvestigatorTest {
         }
         int exit = process.waitFor();
         String text = output.toString("UTF-8");
-        if ("fixture".equals(context)) assertTrue(text, text.contains("SCHEMA_TYPE_CHANGED"));
+        if (context.startsWith("fixture")) assertTrue(text, text.contains("SCHEMA_TYPE_CHANGED"));
+        if ("fixture-warning".equals(context)) {
+            assertTrue(text, text.contains("fixture notice"));
+            assertTrue(text, text.contains("KUBECTL_DIAGNOSTIC"));
+        }
         if ("missing".equals(context)) assertTrue(text, text.contains("NOT_INSTALLED"));
         if ("forbidden".equals(context)) assertTrue(text, text.contains("fixture authorization denied"));
+        if ("wrong-name".equals(context)) assertTrue(text, text.contains("unexpected CRD name"));
         return exit;
     }
 }

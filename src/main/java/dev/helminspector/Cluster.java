@@ -25,26 +25,26 @@ final class Cluster {
             }
             List<String> command = Arrays.asList("kubectl", "--context=" + context, "get", "crd",
                     name, "--ignore-not-found", "-o", "json", "--request-timeout=20s");
-            Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-            ExecutorService reader = Executors.newSingleThreadExecutor();
+            Process process = new ProcessBuilder(command).start();
+            ExecutorService reader = Executors.newFixedThreadPool(2);
             try {
                 Future<byte[]> output = reader.submit(() -> readOutput(process.getInputStream()));
+                Future<byte[]> errors = reader.submit(() -> readOutput(process.getErrorStream()));
                 if (!process.waitFor(30, TimeUnit.SECONDS)) {
                     process.destroyForcibly();
                     throw new IOException("kubectl timed out for " + name);
                 }
-                byte[] bytes;
-                try {
-                    bytes = output.get(5, TimeUnit.SECONDS);
-                } catch (ExecutionException e) {
-                    throw new IOException("Failed to read kubectl output for " + name, e.getCause());
-                } catch (TimeoutException e) {
-                    throw new IOException("Timed out reading kubectl output for " + name, e);
-                }
-                String text = new String(bytes, java.nio.charset.StandardCharsets.UTF_8).trim();
+                String text = readResult(output, name);
+                String diagnostics = readResult(errors, name);
                 if (process.exitValue() != 0) {
-                    throw new IOException("kubectl failed for " + name + " (exit " + process.exitValue() + "): " + text);
+                    throw new IOException("kubectl failed for " + name + " (exit " + process.exitValue()
+                            + "): " + diagnostics + (text.isEmpty() ? "" : " " + text));
                 }
+                if (!diagnostics.isEmpty()) {
+                    baseline.limitations.add(new Finding("UNKNOWN", "KUBECTL_DIAGNOSTIC", name,
+                            "kubectl reported: " + diagnostics));
+                }
+
                 if (!text.isEmpty()) {
                     Object document = JSON.readValue(text, Object.class);
                     Crd crd = new Crd(Crd.map(document, "kubectl result"), "cluster");
@@ -59,6 +59,16 @@ final class Cluster {
             }
         }
         return baseline;
+    }
+
+    private static String readResult(Future<byte[]> result, String name) throws IOException, InterruptedException {
+        try {
+            return new String(result.get(5, TimeUnit.SECONDS), java.nio.charset.StandardCharsets.UTF_8).trim();
+        } catch (ExecutionException e) {
+            throw new IOException("Failed to read kubectl output for " + name, e.getCause());
+        } catch (TimeoutException e) {
+            throw new IOException("Timed out reading kubectl output for " + name, e);
+        }
     }
 
     private static byte[] readOutput(InputStream stream) throws IOException {

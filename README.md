@@ -24,6 +24,8 @@ java -jar target/helm-upgrade-investigator-0.1.0-SNAPSHOT.jar \
 
 This runs `kubectl get crd` for each target CRD and makes no cluster changes. Only use trusted kubeconfig files: Kubernetes authentication plugins can execute local commands. Accessing a cluster sends requests to its API server; credentials remain under kubectl's control. Offline mode does not contact a cluster.
 
+Successful `kubectl` diagnostics are included as `UNKNOWN` findings; command failures are reported as errors. Review diagnostics and reports before sharing them, as they may contain environment details.
+
 ## Findings and limitations
 
 The checker reports changed specs, removed or unserved API versions, storage version and conversion changes, removed stored versions, and selected OpenAPI schema changes (property removal, property type changes, and newly required fields). It also reports missing information and incomplete chart coverage as `UNKNOWN`. Chart CRDs under `crds/` have special Helm lifecycle behavior; templated CRDs can behave differently.

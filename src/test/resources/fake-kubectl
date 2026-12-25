@@ -1,10 +1,19 @@
 #!/bin/sh
 case "$1" in
-  --context=fixture)
+  --context=fixture|--context=fixture-warning)
+    if [ "$1" = "--context=fixture-warning" ]; then
+      echo "Warning: fixture notice" >&2
+    fi
     printf '%s\n' '{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"widgets.example.com"},"spec":{"versions":[{"name":"v1","served":true,"storage":true,"schema":{"openAPIV3Schema":{"type":"object","properties":{"foo":{"type":"string"}}}}}]},"status":{"storedVersions":["v1"]}}'
     ;;
   --context=missing)
     exit 0
+    ;;
+  --context=bad-json)
+    echo '{invalid json'
+    ;;
+  --context=wrong-name)
+    printf '%s\n' '{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"other.example.com"},"spec":{"versions":[{"name":"v1","served":true,"storage":true}]}}'
     ;;
   *)
     echo "fixture authorization denied" >&2

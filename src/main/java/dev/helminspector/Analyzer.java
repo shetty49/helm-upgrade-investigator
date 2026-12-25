@@ -7,9 +7,10 @@ import java.util.Map;
 import java.util.Set;
 
 final class Analyzer {
-    private final List<Finding> findings = new ArrayList<Finding>();
+    private List<Finding> findings;
 
     List<Finding> compare(Input baseline, Input target, boolean live) {
+        findings = new ArrayList<Finding>();
         findings.addAll(baseline.limitations);
         findings.addAll(target.limitations);
         findings.add(new Finding("UNKNOWN", "ANALYSIS_SCOPE", null,
