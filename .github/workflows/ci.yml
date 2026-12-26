@@ -91,7 +91,6 @@ jobs:
     timeout-minutes: 30
     env:
       HELM_INSPECTOR_TEST_CONTEXT: kind-helm-investigator-kyverno-ci
-      KUBECONFIG: ${{ runner.temp }}/helm-investigator-kyverno-kubeconfig
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -102,6 +101,8 @@ jobs:
           java-version: '8'
           cache: maven
       - name: Create disposable Kubernetes cluster
+        env:
+          KUBECONFIG: ${{ runner.temp }}/helm-investigator-kyverno-kubeconfig
         run: >-
           kind create cluster --name helm-investigator-kyverno-ci
           --image kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
@@ -110,8 +111,11 @@ jobs:
         run: mvn -B --no-transfer-progress -DskipTests package
       - name: Test Kyverno upgrade guard and permissions
         env:
+          KUBECONFIG: ${{ runner.temp }}/helm-investigator-kyverno-kubeconfig
           HELM_INSPECTOR_DESTRUCTIVE_TEST: 'yes'
         run: sh src/test/integration/kyverno-upgrade.sh
       - name: Remove disposable cluster
         if: always()
+        env:
+          KUBECONFIG: ${{ runner.temp }}/helm-investigator-kyverno-kubeconfig
         run: kind delete cluster --name helm-investigator-kyverno-ci --kubeconfig "$KUBECONFIG"
