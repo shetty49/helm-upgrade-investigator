@@ -35,6 +35,8 @@ KUBECONFIG=/path/to/test-kubeconfig HELM_INSPECTOR_TEST_CONTEXT=your-test-contex
 
 The test only reads the cluster; setting up and removing the test CRD are separate operations. Never install test CRDs in a production cluster.
 
+GitHub Actions runs the Java 8 build and tests on pushes and pull requests. A separate job creates a disposable kind cluster and runs the live-cluster integration test; no AWS account or cluster credentials are required.
+
 ## Findings and limitations
 
 The checker reports changed specs, removed or unserved API versions, storage version and conversion changes, removed stored versions, and selected OpenAPI schema changes (property removal, property type changes, and newly required fields). It also reports missing information and incomplete chart coverage as `UNKNOWN`. Chart CRDs under `crds/` have special Helm lifecycle behavior; templated CRDs can behave differently.

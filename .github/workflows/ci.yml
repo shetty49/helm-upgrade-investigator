@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  java8:
+    name: Java 8 build and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: '8'
+          cache: maven
+      - name: Build and test
+        run: mvn -B --no-transfer-progress clean verify
+
+  kubernetes:
+    name: Kubernetes integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      HELM_INSPECTOR_TEST_CONTEXT: kind-helm-investigator-ci
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: '8'
+          cache: maven
+      - name: Create disposable Kubernetes cluster
+        env:
+          KUBECONFIG: ${{ runner.temp }}/helm-investigator-kubeconfig
+        run: >-
+          kind create cluster --name helm-investigator-ci
+          --image kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+          --kubeconfig "$KUBECONFIG" --wait 120s
+      - name: Install test CRD
+        env:
+          KUBECONFIG: ${{ runner.temp }}/helm-investigator-kubeconfig
+        run: |
+          kubectl --context "$HELM_INSPECTOR_TEST_CONTEXT" apply -f examples/before.yaml
+          kubectl --context "$HELM_INSPECTOR_TEST_CONTEXT" wait --for=condition=Established --timeout=60s crd/widgets.example.com
+      - name: Run live-cluster test
+        env:
+          KUBECONFIG: ${{ runner.temp }}/helm-investigator-kubeconfig
+        run: mvn -B --no-transfer-progress -Dtest=InvestigatorTest#readsCrdFromOptInLiveCluster test
+      - name: Remove disposable cluster
+        if: always()
+        env:
+          KUBECONFIG: ${{ runner.temp }}/helm-investigator-kubeconfig
+        run: kind delete cluster --name helm-investigator-ci --kubeconfig "$KUBECONFIG"
