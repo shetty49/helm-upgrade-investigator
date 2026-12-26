@@ -15,6 +15,8 @@ java -jar target/helm-upgrade-investigator-0.1.0-SNAPSHOT.jar \
 
 Inputs are a CRD YAML/JSON file (multiple YAML documents supported) or an unpacked Helm chart directory containing `Chart.yaml`. The checker reads the root `crds/` directory and CRDs from bundled subcharts in `charts/`, including `.tgz` subchart archives. It does not evaluate dependency conditions, tags or values, so subchart enablement is unknown and related findings are conditional. It does not render templates or run hooks. A top-level `.tgz` must be unpacked first.
 
+For charts that template CRDs, such as cert-manager, a direct chart scan can report `NO_TARGET_CRDS`. If the vendor publishes separate CRD manifests for the versions being compared, those manifests can be supplied as file inputs instead. File comparisons do not account for Helm values, templates, hooks or how the CRDs are managed; consult the vendor's upgrade guidance as well.
+
 To compare target CRDs against a cluster, provide an explicit context:
 
 ```sh
