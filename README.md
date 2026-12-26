@@ -39,6 +39,8 @@ The test only reads the cluster; setting up and removing the test CRD are separa
 
 The checker reports changed specs, removed or unserved API versions, storage version and conversion changes, removed stored versions, and selected OpenAPI schema changes (property removal, property type changes, and newly required fields). It also reports missing information and incomplete chart coverage as `UNKNOWN`. Chart CRDs under `crds/` have special Helm lifecycle behavior; templated CRDs can behave differently.
 
+For spec and conversion comparisons, an omitted or null `spec.conversion` is treated as equivalent to exactly `strategy: None`, matching Kubernetes' [CRD defaulting](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1/defaults.go). Other server defaults and representation differences may still produce warnings.
+
 This is not a full Kubernetes schema compatibility validator. It does not evaluate CEL, defaults, enums, `additionalProperties`, list semantics, all pruning rules, custom-resource instances, conversion webhook availability, chart values, controller behavior, GitOps policies or release-specific instructions. Schema comparisons can contain false positives or miss breaking changes. `storedVersions` is not an inventory of actual objects. Always consult the chart's exact version upgrade guide and test backups and upgrades separately.
 
 JSON output includes `schemaVersion`, `mode`, input paths, `targetCrdCount`, `findings` and `complete`. `complete` is false when any uncertainty is reported. A report without warnings is **not** an assurance of safety. CRD specs can themselves contain sensitive data; avoid sharing generated reports without reviewing them.

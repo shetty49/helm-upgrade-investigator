@@ -152,6 +152,7 @@ public class InvestigatorTest {
         assertTrue(text, text.contains("SCHEMA_TYPE_CHANGED"));
         assertTrue(text, text.contains("SCHEMA_REQUIRED_ADDED"));
         assertFalse(text, text.contains("STORED_VERSIONS_UNKNOWN"));
+        assertFalse(text, text.contains("CONVERSION_CHANGED"));
 
         Path missing = file("missing.yaml", crd(version("v1", true, true, "string", null), null)
                 .replace("widgets.example.com", "missing-widgets.example.com"));

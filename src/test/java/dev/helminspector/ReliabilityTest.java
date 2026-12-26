@@ -70,6 +70,65 @@ public class ReliabilityTest {
         assertTrue(has(findings, "TARGET_MISSING"));
     }
 
+    @Test public void omittedConversionAndExplicitNoneAreEquivalent() throws Exception {
+        String schema = "        type: object\n";
+        String withoutConversion = crd(version("v1", true, true, schema), "v1");
+        String withDefaultConversion = withoutConversion.replace("  scope: Namespaced\n",
+                "  scope: Namespaced\n  conversion:\n    strategy: None\n");
+        Input omitted = Input.read(file("omitted.yaml", withoutConversion));
+        Input explicit = Input.read(file("explicit.yaml", withDefaultConversion));
+        Input nullConversion = Input.read(file("null.yaml", withoutConversion.replace("  scope: Namespaced\n",
+                "  scope: Namespaced\n  conversion: null\n")));
+        for (List<Finding> findings : java.util.Arrays.asList(
+                new Analyzer().compare(omitted, explicit, false),
+                new Analyzer().compare(explicit, omitted, true),
+                new Analyzer().compare(nullConversion, explicit, false))) {
+            assertFalse(has(findings, "SPEC_CHANGED"));
+            assertFalse(has(findings, "CONVERSION_CHANGED"));
+        }
+        assertTrue(explicit.crds.get("widgets.example.com").spec.containsKey("conversion"));
+        assertTrue(nullConversion.crds.get("widgets.example.com").spec.containsKey("conversion"));
+    }
+
+    @Test public void chartLifecycleWarningRequiresRealSpecDifference() throws Exception {
+        String base = crd(version("v1", true, true, "        type: object\n"), "v1");
+        Input live = Input.read(file("live.yaml", base.replace("  scope: Namespaced\n",
+                "  scope: Namespaced\n  conversion:\n    strategy: None\n")));
+        Path chart = temp.newFolder("chart").toPath();
+        Files.write(chart.resolve("Chart.yaml"), "name: example\n".getBytes(StandardCharsets.UTF_8));
+        Files.createDirectory(chart.resolve("crds"));
+        Path target = chart.resolve("crds/widget.yaml");
+        Files.write(target, base.getBytes(StandardCharsets.UTF_8));
+        List<Finding> findings = new Analyzer().compare(live, Input.read(chart), true);
+        assertFalse(has(findings, "HELM_CRDS_LIFECYCLE"));
+        Files.write(target, base.replace("scope: Namespaced", "scope: Cluster").getBytes(StandardCharsets.UTF_8));
+        findings = new Analyzer().compare(live, Input.read(chart), true);
+        assertTrue(has(findings, "HELM_CRDS_LIFECYCLE"));
+    }
+
+    @Test public void conversionAndOtherSpecChangesAreNotHiddenByDefaulting() throws Exception {
+        String schema = "        type: object\n";
+        String base = crd(version("v1", true, true, schema), "v1");
+        Input omitted = Input.read(file("omitted.yaml", base));
+        Input webhook = Input.read(file("webhook.yaml", base.replace("  scope: Namespaced\n",
+                "  scope: Namespaced\n  conversion:\n    strategy: Webhook\n")));
+        List<Finding> findings = new Analyzer().compare(omitted, webhook, false);
+        assertTrue(has(findings, "SPEC_CHANGED"));
+        assertTrue(has(findings, "CONVERSION_CHANGED"));
+
+        Input extra = Input.read(file("extra.yaml", base.replace("  scope: Namespaced\n",
+                "  scope: Namespaced\n  conversion:\n    strategy: None\n    extra: value\n")));
+        findings = new Analyzer().compare(omitted, extra, false);
+        assertTrue(has(findings, "SPEC_CHANGED"));
+        assertTrue(has(findings, "CONVERSION_CHANGED"));
+
+        Input otherChange = Input.read(file("other.yaml", base.replace("  scope: Namespaced\n",
+                "  scope: Cluster\n  conversion:\n    strategy: None\n")));
+        findings = new Analyzer().compare(omitted, otherChange, false);
+        assertTrue(has(findings, "SPEC_CHANGED"));
+        assertFalse(has(findings, "CONVERSION_CHANGED"));
+    }
+
     @Test public void rejectsInvalidCrdVersionsAndDuplicateYamlKeys() throws Exception {
         String invalidVersion = version("v1", true, false, null);
         Path noStorage = file("no-storage.yaml", crd(invalidVersion, null));

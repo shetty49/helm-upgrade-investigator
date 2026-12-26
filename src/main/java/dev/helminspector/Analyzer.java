@@ -26,7 +26,7 @@ final class Analyzer {
                                 : "CRD is absent from the supplied baseline; its live installation state is unknown.");
                 continue;
             }
-            if (!previous.spec.equals(next.spec)) {
+            if (!comparableSpec(previous.spec).equals(comparableSpec(next.spec))) {
                 add("WARNING", "SPEC_CHANGED", next.name,
                         "CRD specs differ. Differences can include defaults or ordering; review the target against the live CRD.");
                 if ("chart-crds".equals(next.origin)) {
@@ -39,7 +39,7 @@ final class Analyzer {
                         "Storage version changes from " + previous.storageVersion() + " to " + next.storageVersion()
                                 + "; existing objects require a separate migration.");
             }
-            if (!java.util.Objects.equals(previous.spec.get("conversion"), next.spec.get("conversion"))) {
+            if (!conversionsEqual(previous.spec.get("conversion"), next.spec.get("conversion"))) {
                 add("WARNING", "CONVERSION_CHANGED", next.name,
                         "Conversion configuration differs; review webhook availability and version migration.");
             }
@@ -74,6 +74,23 @@ final class Analyzer {
             }
         }
         return findings;
+    }
+
+    private Map<String, Object> comparableSpec(Map<String, Object> spec) {
+        Map<String, Object> comparable = new java.util.LinkedHashMap<String, Object>(spec);
+        if (isDefaultConversion(comparable.get("conversion"))) {
+            comparable.remove("conversion");
+        }
+        return comparable;
+    }
+
+    private boolean conversionsEqual(Object before, Object after) {
+        return java.util.Objects.equals(before, after)
+                || (isDefaultConversion(before) && isDefaultConversion(after));
+    }
+
+    private boolean isDefaultConversion(Object conversion) {
+        return conversion == null || java.util.Collections.singletonMap("strategy", "None").equals(conversion);
     }
 
     private void compareSchema(String name, String version, Map<String, Object> before, Map<String, Object> after) {
