@@ -1,0 +1,20 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: require-app-label-legacy
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-app
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+      validate:
+        message: app label is required
+        pattern:
+          metadata:
+            labels:
+              app: "?*"
