@@ -15,7 +15,9 @@ public final class Main {
             + "--target <chart-directory|crd.yaml> (--baseline <chart-directory|crd.yaml> | --context <kube-context>) "
             + "[--format text|json] [--fail-on-unknown | --allow-unknown] "
             + "[--render-helm --release <name> --namespace <namespace> "
-            + "[--kube-version <version>] [--baseline-values <file>] [--target-values <file>]]";
+            + "[--kube-version <version>] [--baseline-values <file>] [--target-values <file>]]\n"
+            + "   or: java -jar helm-upgrade-investigator.jar --webhook-tests <cases.yaml> --context <kube-context> "
+            + "[--compare-context <kube-context>] [--format text|json] [--fail-on-unknown | --allow-unknown]";
 
     public static void main(String[] args) {
         System.exit(run(args, System.out, System.err));
@@ -48,7 +50,8 @@ public final class Main {
                     renderHelm = true;
                 } else if ("--target".equals(arg) || "--baseline".equals(arg) || "--context".equals(arg)
                         || "--format".equals(arg) || "--release".equals(arg) || "--namespace".equals(arg)
-                        || "--kube-version".equals(arg) || "--baseline-values".equals(arg) || "--target-values".equals(arg)) {
+                        || "--kube-version".equals(arg) || "--baseline-values".equals(arg) || "--target-values".equals(arg)
+                        || "--webhook-tests".equals(arg) || "--compare-context".equals(arg)) {
                     if (options.containsKey(arg) || i + 1 >= args.length || args[i + 1].startsWith("--")) {
                         throw new IllegalArgumentException("Missing value or duplicate option: " + arg);
                     }
@@ -59,6 +62,13 @@ public final class Main {
             }
             if (failOnUnknown && allowUnknown) {
                 throw new IllegalArgumentException("--fail-on-unknown and --allow-unknown cannot be combined.");
+            }
+            if (options.containsKey("--webhook-tests")) {
+                if (renderHelm) throw new IllegalArgumentException("--render-helm cannot be combined with --webhook-tests.");
+                return runWebhookTests(options, allowUnknown, out);
+            }
+            if (options.containsKey("--compare-context")) {
+                throw new IllegalArgumentException("--compare-context requires --webhook-tests.");
             }
             if (!options.containsKey("--target") || options.containsKey("--baseline") == options.containsKey("--context")) {
                 throw new IllegalArgumentException("Specify --target and exactly one of --baseline or --context.");
@@ -123,6 +133,7 @@ public final class Main {
                 report.put("baseline", options.get("--baseline"));
             }
             report.put("targetCrdCount", target.crds.size());
+            report.put("targetWebhookConfigurationCount", target.webhooks.size());
             report.put("findings", findings);
             report.put("complete", !unknowns);
             if ("json".equals(format)) {
@@ -131,6 +142,7 @@ public final class Main {
                 out.println("Helm Upgrade Investigator (read-only)");
                 out.println("Mode: " + (context == null ? "offline" : "cluster; context: " + context));
                 out.println("Target CRDs: " + target.crds.size());
+                out.println("Target webhook configurations: " + target.webhooks.size());
                 for (Finding finding : findings) {
                     out.println("[" + finding.severity + "] " + finding.code
                             + (finding.resource == null ? "" : " (" + finding.resource + ")") + ": " + finding.message);
@@ -158,5 +170,52 @@ public final class Main {
         Path values = options.containsKey(valuesOption) ? Paths.get(options.get(valuesOption)) : null;
         return Helm.render(path, options.get("--release"), options.get("--namespace"), options.get("--kube-version"),
                 values, upgrade);
+    }
+
+    private static int runWebhookTests(Map<String, String> options, boolean allowUnknown, PrintStream out)
+            throws IOException, InterruptedException {
+        for (String key : options.keySet()) {
+            if (!"--webhook-tests".equals(key) && !"--context".equals(key)
+                    && !"--compare-context".equals(key) && !"--format".equals(key)) {
+                throw new IllegalArgumentException(key + " cannot be combined with --webhook-tests.");
+            }
+        }
+        String context = options.get("--context");
+        String compareContext = options.get("--compare-context");
+        if (context == null || context.trim().isEmpty()) {
+            throw new IllegalArgumentException("--webhook-tests requires a non-empty --context.");
+        }
+        if (compareContext != null && (compareContext.trim().isEmpty() || compareContext.equals(context))) {
+            throw new IllegalArgumentException("--compare-context must be non-empty and different from --context.");
+        }
+        String format = options.getOrDefault("--format", "text");
+        if (!"text".equals(format) && !"json".equals(format)) {
+            throw new IllegalArgumentException("Format must be text or json.");
+        }
+        WebhookRuntime.Result result = WebhookRuntime.run(Paths.get(options.get("--webhook-tests")), context, compareContext);
+        if ("json".equals(format)) {
+            out.println(new ObjectMapper().writerWithDefaultPrettyPrinter().writeValueAsString(result.report));
+        } else {
+            out.println("Webhook runtime tests (server-side CREATE dry runs)");
+            for (Map<String, Object> test : result.cases) {
+                out.println("Case: " + test.get("name"));
+                out.println("  " + context + ": " + test.get("primary"));
+                if (compareContext != null) out.println("  " + compareContext + ": " + test.get("comparison"));
+            }
+            for (Finding finding : result.findings) {
+                out.println("[" + finding.severity + "] " + finding.code
+                        + (finding.resource == null ? "" : " (" + finding.resource + ")") + ": " + finding.message);
+            }
+        }
+        boolean warnings = false;
+        boolean unknowns = false;
+        boolean errors = false;
+        for (Finding finding : result.findings) {
+            warnings |= "WARNING".equals(finding.severity);
+            unknowns |= "UNKNOWN".equals(finding.severity);
+            errors |= "WEBHOOK_RUNTIME_ERROR".equals(finding.code);
+        }
+        if (errors || (!allowUnknown && unknowns)) return 3;
+        return warnings ? 1 : 0;
     }
 }

@@ -1,8 +1,32 @@
 #!/bin/sh
+if [ "$2" = "create" ]; then
+  if [ "$3" != "--dry-run=server" ] || [ "$4" != "-f" ] || [ "$5" != "-" ]; then
+    echo "fixture expected server-side CREATE from stdin" >&2
+    exit 1
+  fi
+  cat > /dev/null
+  case "$1" in
+    --context=runtime-old) echo "widget.example.com/test"; exit 0 ;;
+    --context=runtime-new)
+      echo 'Error from server (Forbidden): admission webhook "check.example.com" denied the request: fixture rejection' >&2
+      exit 1 ;;
+    --context=runtime-other)
+      echo 'Error from server (Forbidden): admission webhook "other.example.com" denied the request' >&2
+      exit 1 ;;
+    --context=runtime-fail) echo 'Error from server (Forbidden): permission denied' >&2; exit 1 ;;
+    --context=runtime-warning) echo 'fixture warning' >&2; exit 0 ;;
+    --context=runtime-marker) : > "$WEBHOOK_TEST_MARKER"; exit 0 ;;
+    *) echo 'unexpected runtime context' >&2; exit 1 ;;
+  esac
+fi
 case "$1" in
   --context=fixture|--context=fixture-warning)
     if [ "$1" = "--context=fixture-warning" ]; then
       echo "Warning: fixture notice" >&2
+    fi
+    if [ "$3" = "validatingwebhookconfigurations" ]; then
+      printf '%s\n' '{"apiVersion":"admissionregistration.k8s.io/v1","kind":"ValidatingWebhookConfiguration","metadata":{"name":"validator"},"webhooks":[{"name":"check.example.com","failurePolicy":"Ignore"}]}'
+      exit 0
     fi
     printf '%s\n' '{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"widgets.example.com"},"spec":{"versions":[{"name":"v1","served":true,"storage":true,"schema":{"openAPIV3Schema":{"type":"object","properties":{"foo":{"type":"string"}}}}}]},"status":{"storedVersions":["v1"]}}'
     ;;
@@ -14,6 +38,9 @@ case "$1" in
     ;;
   --context=wrong-name)
     printf '%s\n' '{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"other.example.com"},"spec":{"versions":[{"name":"v1","served":true,"storage":true}]}}'
+    ;;
+  --context=webhook-wrong)
+    printf '%s\n' '{"apiVersion":"admissionregistration.k8s.io/v1","kind":"ValidatingWebhookConfiguration","metadata":{"name":"other"},"webhooks":[]}'
     ;;
   *)
     echo "fixture authorization denied" >&2

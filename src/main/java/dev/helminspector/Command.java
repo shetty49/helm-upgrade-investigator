@@ -3,6 +3,7 @@ package dev.helminspector;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
@@ -25,15 +26,38 @@ final class Command {
 
     static Command run(List<String> args, String label, int limit, int timeoutSeconds)
             throws IOException, InterruptedException {
+        return run(args, label, limit, timeoutSeconds, null);
+    }
+
+    static Command run(List<String> args, String label, int limit, int timeoutSeconds, byte[] stdin)
+            throws IOException, InterruptedException {
         Process process = new ProcessBuilder(args).start();
-        ExecutorService readers = Executors.newFixedThreadPool(2);
+        ExecutorService readers = Executors.newFixedThreadPool(stdin == null ? 2 : 3);
         try {
             Future<byte[]> output = readers.submit(() -> read(process.getInputStream(), limit, label));
             Future<byte[]> errors = readers.submit(() -> read(process.getErrorStream(), limit, label));
+            Future<?> writer = stdin == null ? null : readers.submit(() -> {
+                try (OutputStream stream = process.getOutputStream()) {
+                    stream.write(stdin);
+                }
+                return null;
+            });
             if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
                 throw new IOException(label + " timed out");
             }
-            return new Command(process.exitValue(), result(output, label), result(errors, label));
+            String stdout = result(output, label);
+            String stderr = result(errors, label);
+            if (writer != null) {
+                try {
+                    writer.get(5, TimeUnit.SECONDS);
+                } catch (ExecutionException e) {
+                    throw new IOException("Failed to send input to " + label + ": " + e.getCause().getMessage()
+                            + (stderr.isEmpty() ? "" : "; " + stderr), e.getCause());
+                } catch (TimeoutException e) {
+                    throw new IOException("Timed out sending input to " + label, e);
+                }
+            }
+            return new Command(process.exitValue(), stdout, stderr);
         } finally {
             process.destroyForcibly();
             readers.shutdownNow();

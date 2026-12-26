@@ -30,6 +30,7 @@ final class Input {
     private static final int MAX_CHART_DEPTH = 8;
     private static final int MAX_ARCHIVE_ENTRIES = 20000;
     final Map<String, Crd> crds = new LinkedHashMap<String, Crd>();
+    final Map<String, WebhookConfig> webhooks = new LinkedHashMap<String, WebhookConfig>();
     final List<Finding> limitations = new ArrayList<Finding>();
 
     static Input read(Path path) throws IOException {
@@ -39,7 +40,7 @@ final class Input {
                 throw new IllegalArgumentException(path + ": directory must be an unpacked Helm chart with Chart.yaml");
             }
             input.limitations.add(new Finding("UNKNOWN", "CHART_COVERAGE", null,
-                    "Chart templates, hooks, effective values and external CRD managers are not analyzed."));
+                    "Chart templates, hooks, effective values and external CRD or webhook managers are not analyzed."));
             input.readChart(path, 0);
         } else if (Files.isRegularFile(path)) {
             input.readFile(path, "file");
@@ -52,7 +53,7 @@ final class Input {
     static Input rendered(String yaml, String label) {
         Input input = new Input();
         input.limitations.add(new Finding("UNKNOWN", "HELM_RENDER_SCOPE", null,
-                "Only top-level CRDs in Helm's offline output are compared. Hooks, runtime behavior, cluster lookups, "
+                "Only top-level CRDs and admission webhook configurations in Helm's offline output are compared. Hooks, runtime behavior, cluster lookups, "
                         + "API discovery and whether CRDs come from crds/ or templates are not established."));
         input.readStream(new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)), "rendered-chart",
                 "helm output for " + label, true);
@@ -234,10 +235,7 @@ final class Input {
     }
 
     private void readStream(InputStream stream, String origin, String label, boolean rendered) {
-        LoaderOptions options = new LoaderOptions();
-        options.setAllowDuplicateKeys(false);
-        options.setCodePointLimit(10 * 1024 * 1024);
-        Yaml yaml = new Yaml(new SafeConstructor(options));
+        Yaml yaml = yaml();
         try {
             int index = 0;
             for (Object document : yaml.loadAll(stream)) {
@@ -248,10 +246,21 @@ final class Input {
                 validateTree(document, Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>()),
                         Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>()), 0);
                 Map<String, Object> object = Crd.map(document, label + " document " + index);
+                if (WebhookConfig.isWebhookKind(object.get("kind"))) {
+                    WebhookConfig webhook = new WebhookConfig(object, label + " document " + index);
+                    if (rendered && hasHook(object)) {
+                        limitations.add(new Finding("UNKNOWN", "RENDERED_HOOK_WEBHOOK", webhook.key(),
+                                "This webhook configuration is a Helm hook; whether and when it runs is not established."));
+                    }
+                    if (webhooks.put(webhook.key(), webhook) != null) {
+                        throw new IllegalArgumentException(label + ": duplicate webhook configuration " + webhook.key());
+                    }
+                    continue;
+                }
                 if (rendered && !"CustomResourceDefinition".equals(object.get("kind"))) {
                     if ("List".equals(object.get("kind"))) {
                         limitations.add(new Finding("UNKNOWN", "RENDERED_LIST_SKIPPED", null,
-                                "A rendered Kubernetes List was not inspected; it may contain CRDs."));
+                                "A rendered Kubernetes List was not inspected; it may contain CRDs or webhook configurations."));
                     }
                     continue;
                 }
@@ -267,6 +276,45 @@ final class Input {
         } catch (org.yaml.snakeyaml.error.YAMLException e) {
             throw new IllegalArgumentException("Invalid YAML in " + label + ": " + e.getMessage(), e);
         }
+    }
+
+    private static Yaml yaml() {
+        LoaderOptions options = new LoaderOptions();
+        options.setAllowDuplicateKeys(false);
+        options.setCodePointLimit(10 * 1024 * 1024);
+        return new Yaml(new SafeConstructor(options));
+    }
+
+    static Map<String, Object> readSingleDocument(Path path) throws IOException {
+        if (!Files.isRegularFile(path)) {
+            throw new IllegalArgumentException(path + ": expected a regular file");
+        }
+        try (InputStream stream = Files.newInputStream(path)) {
+            return readSingleDocument(stream, path.toString());
+        }
+    }
+
+    static Map<String, Object> readSingleDocument(InputStream stream, String label) {
+        Map<String, Object> result = null;
+        try {
+            for (Object document : yaml().loadAll(stream)) {
+                if (document == null) {
+                    continue;
+                }
+                if (result != null) {
+                    throw new IllegalArgumentException(label + ": expected exactly one YAML document");
+                }
+                validateTree(document, Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>()),
+                        Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>()), 0);
+                result = Crd.map(document, label);
+            }
+        } catch (org.yaml.snakeyaml.error.YAMLException e) {
+            throw new IllegalArgumentException("Invalid YAML in " + label + ": " + e.getMessage(), e);
+        }
+        if (result == null) {
+            throw new IllegalArgumentException(label + ": expected exactly one YAML document");
+        }
+        return result;
     }
 
     private static boolean hasHook(Map<String, Object> object) {

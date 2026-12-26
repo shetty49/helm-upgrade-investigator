@@ -75,6 +75,33 @@ final class Analyzer {
                         "CRD is absent from target input; this alone does not establish whether it will be deleted.");
             }
         }
+        if (live) {
+            add("UNKNOWN", "WEBHOOK_CLUSTER_COVERAGE", null,
+                    "Only target webhook configurations are read from the cluster; configurations absent from the target cannot be identified as removed.");
+        }
+        if (!baseline.webhooks.isEmpty() || !target.webhooks.isEmpty()) {
+            add("UNKNOWN", "WEBHOOK_BEHAVIOR_UNKNOWN", null,
+                    "Webhook configuration comparison cannot detect changes in webhook server code or prove admission behavior.");
+        }
+        for (WebhookConfig next : target.webhooks.values()) {
+            WebhookConfig previous = baseline.webhooks.get(next.key());
+            if (previous == null) {
+                add("WARNING", "WEBHOOK_CONFIGURATION_ADDED", next.key(),
+                        live ? "Webhook configuration was not found in the selected cluster; review its admission rules and failure behavior before installation."
+                                : "Webhook configuration is absent from the supplied baseline; review its admission rules and failure behavior. Its live state is unknown.");
+            } else if (!previous.webhooks.equals(next.webhooks)) {
+                add("WARNING", "WEBHOOK_CONFIGURATION_CHANGED", next.key(),
+                        "Webhook configuration differs (" + next.changesFrom(previous)
+                                + "); review the affected rules, selectors, endpoints, policies and CA bundles. "
+                                + "Server defaults or injected values may account for differences; this does not establish a behavior change.");
+            }
+        }
+        for (WebhookConfig previous : baseline.webhooks.values()) {
+            if (!target.webhooks.containsKey(previous.key())) {
+                add("WARNING", "WEBHOOK_CONFIGURATION_REMOVED", previous.key(),
+                        "Webhook configuration is absent from the supplied target; review admission coverage. This does not establish whether it will be deleted.");
+            }
+        }
         return findings;
     }
 

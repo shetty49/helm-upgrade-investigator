@@ -49,6 +49,13 @@ jobs:
           kind create cluster --name helm-investigator-ci
           --image kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
           --kubeconfig "$KUBECONFIG" --wait 120s
+      - name: Create disposable comparison cluster
+        env:
+          KUBECONFIG: ${{ runner.temp }}/helm-investigator-kubeconfig
+        run: >-
+          kind create cluster --name helm-investigator-compare-ci
+          --image kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
+          --kubeconfig "$KUBECONFIG" --wait 120s
       - name: Install test CRD
         env:
           KUBECONFIG: ${{ runner.temp }}/helm-investigator-kubeconfig
@@ -65,7 +72,13 @@ jobs:
         env:
           KUBECONFIG: ${{ runner.temp }}/helm-investigator-kubeconfig
           HELM_INSPECTOR_DESTRUCTIVE_TEST: 'yes'
+          HELM_INSPECTOR_COMPARE_TEST_CONTEXT: kind-helm-investigator-compare-ci
         run: sh src/test/integration/cert-manager-upgrade.sh
+      - name: Remove disposable comparison cluster
+        if: always()
+        env:
+          KUBECONFIG: ${{ runner.temp }}/helm-investigator-kubeconfig
+        run: kind delete cluster --name helm-investigator-compare-ci --kubeconfig "$KUBECONFIG"
       - name: Remove disposable cluster
         if: always()
         env:

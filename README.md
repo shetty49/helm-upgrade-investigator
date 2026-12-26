@@ -1,11 +1,11 @@
 # Helm Upgrade Investigator
 
-An experimental, offline-first Java 8 CLI for reviewing selected CRD changes before a Helm upgrade. It **does not certify an upgrade as safe**. The first version focuses on CRDs, not all upgrade failures.
+An experimental, offline-first Java 8 CLI for reviewing selected CRD and admission webhook configuration changes before a Helm upgrade. It **does not certify an upgrade as safe** and does not cover all upgrade failures.
 
 ## Requirements
 
 - Java 8 or later and Maven to build; Java 8 or later to run the packaged JAR.
-- Optional: `kubectl` and read permission for the specific cluster-scoped CRDs being checked.
+- Optional: `kubectl` and read permission for the specific cluster-scoped CRDs and admission webhook configurations being checked.
 - Optional: Helm 3 on `PATH` for explicit `--render-helm` mode. Without it, Helm is not required.
 
 ```sh
@@ -14,7 +14,7 @@ java -jar target/helm-upgrade-investigator-0.1.0-SNAPSHOT.jar \
   --baseline examples/before.yaml --target examples/after.yaml
 ```
 
-Inputs are a CRD YAML/JSON file (multiple YAML documents supported) or an unpacked Helm chart directory containing `Chart.yaml`. By default, the checker reads the root `crds/` directory and CRDs from bundled subcharts in `charts/`, including `.tgz` subchart archives. It does not evaluate dependency conditions, tags or values, so subchart enablement is unknown and related findings are conditional. A top-level `.tgz` must be unpacked first.
+Inputs are a YAML/JSON file containing supported CRDs and/or `admissionregistration.k8s.io/v1` validating or mutating webhook configurations (multiple YAML documents supported), or an unpacked Helm chart directory containing `Chart.yaml`. By default, the checker reads the root `crds/` directory and CRDs from bundled subcharts in `charts/`, including `.tgz` subchart archives. Webhook configurations in templates require opt-in rendering. It does not evaluate dependency conditions, tags or values, so subchart enablement is unknown and related findings are conditional. A top-level `.tgz` must be unpacked first.
 
 ### Rendering chart templates
 
@@ -30,7 +30,7 @@ java -jar target/helm-upgrade-investigator-0.1.0-SNAPSHOT.jar \
 
 The version and values files are optional; without them Helm uses its own defaults, not your release's stored values or cluster discovery. Each values option accepts one file. For a live baseline, replace `--baseline ./old-chart` with `--context my-cluster-context` and omit `--baseline-values`. File inputs remain supported.
 
-Rendering runs the local `helm` executable and reads chart and values files. Use trusted Helm binaries and charts, and avoid sharing values or reports containing secrets. It uses `helm template --include-crds`: the baseline simulates an install and the target simulates an upgrade. It does not run hooks or contact the cluster for template lookups. Actual release history, API discovery, hook effects, controller behavior, and whether a rendered CRD came from `crds/` or a template are not established. Only top-level rendered CRDs are inspected; hook CRDs and Kubernetes `List` objects are flagged as uncertain. Rendering does not make the report complete or guarantee upgrade safety.
+Rendering runs the local `helm` executable and reads chart and values files. Use trusted Helm binaries and charts, and avoid sharing values or reports containing secrets. It uses `helm template --include-crds`: the baseline simulates an install and the target simulates an upgrade. It does not run hooks or contact the cluster for template lookups. Actual release history, API discovery, hook effects, controller behavior, and whether a rendered CRD came from `crds/` or a template are not established. Only top-level rendered CRDs and webhook configurations are inspected; hooks and Kubernetes `List` objects are flagged as uncertain. Rendering does not make the report complete or guarantee upgrade safety.
 
 Alternatively, if a vendor publishes separate CRD manifests for the versions being compared, those manifests can be supplied as file inputs. File comparisons do not account for Helm values, templates, hooks or how the CRDs are managed; consult the vendor's upgrade guidance as well.
 
@@ -41,9 +41,44 @@ java -jar target/helm-upgrade-investigator-0.1.0-SNAPSHOT.jar \
   --target ./unpacked-chart --context my-cluster-context --format json
 ```
 
-This runs `kubectl get crd` for each target CRD and makes no cluster changes. Only use trusted kubeconfig files: Kubernetes authentication plugins can execute local commands. Accessing a cluster sends requests to its API server; credentials remain under kubectl's control. Offline mode does not contact a cluster.
+This runs `kubectl get` for each target CRD and webhook configuration and makes no cluster changes. The selected identity needs read access to those resources. Configurations absent from the target are not queried, so cluster mode cannot identify webhook configurations removed from the target. Only use trusted kubeconfig files: Kubernetes authentication plugins can execute local commands. Accessing a cluster sends requests to its API server; credentials remain under kubectl's control. Offline mode does not contact a cluster.
 
 Successful `kubectl` diagnostics are included as `UNKNOWN` findings; command failures are reported as errors. Review diagnostics and reports before sharing them, as they may contain environment details.
+
+### Opt-in admission behavior tests
+
+Runtime tests send user-supplied **CREATE** requests using `kubectl create --dry-run=server`. Run them only against trusted, disposable test clusters: dry runs invoke admission webhooks and other components that may have external side effects. They require the selected identity to have CREATE and API discovery permissions. A successful dry run does not prove that a particular webhook was invoked.
+
+Create a cases file (YAML or JSON) and a single-resource manifest for each case. Paths are relative to the cases file; each resource must have `apiVersion`, `kind` and `metadata.name`, and list resources and multi-document files are rejected. Set `metadata.namespace` in namespaced manifests; otherwise the context's default namespace applies.
+
+```yaml
+cases:
+  - name: duplicate-dns
+    manifest: ./duplicate-certificate.yaml
+    expected:
+      outcome: accepted
+```
+
+Test one context:
+
+```sh
+java -jar target/helm-upgrade-investigator-0.1.0-SNAPSHOT.jar \
+  --webhook-tests ./cases.yaml --context old-test-cluster --format json
+```
+
+To compare two contexts, add `compareExpected` to every case:
+
+```yaml
+    compareExpected:
+      outcome: denied
+      webhook: webhook.cert-manager.io
+```
+
+Then add `--compare-context new-test-cluster`. The first expectation applies to `--context`, and `compareExpected` applies to `--compare-context`. Contexts are checked sequentially; verify they point to the intended clusters. The two-context report warns when observed outcomes differ, even if both match expectations.
+
+An expectation is `accepted` or `denied`; a denial must name the expected admission webhook. Only explicit webhook-denial diagnostics are classified as denials. Permissions errors, schema errors, unavailable webhooks and other unclassified failures remain unknown, not successful rejections. Accepted cases cannot confirm that any particular webhook ran. Reports include denial diagnostics, which may contain sensitive data.
+
+Cases are validated before any requests, limited to 100 cases, 10 MiB per manifest and 32 MiB combined. Runtime reports always include a scope unknown and default to exit `3`. `--allow-unknown` permits exit `0` for matching cases or `1` for mismatches/changed outcomes, but unclassified execution results still exit `3`. Invalid inputs and execution errors exit `2`. These tests cover only the supplied cases and do not establish upgrade safety.
 
 For the optional live-cluster integration test, install `examples/before.yaml` as a CRD in a disposable test cluster, then run:
 
@@ -54,17 +89,19 @@ KUBECONFIG=/path/to/test-kubeconfig HELM_INSPECTOR_TEST_CONTEXT=your-test-contex
 
 The test only reads the cluster; setting up and removing the test CRD are separate operations. Never install test CRDs in a production cluster.
 
-GitHub Actions runs the Java 8 build and tests on pushes and pull requests. A separate job creates a disposable kind cluster, runs the live-cluster test, and exercises a pinned cert-manager upgrade including certificate issuance and a webhook validation change. It downloads public charts and container images; no AWS account or existing cluster credentials are required. The upgrade test modifies its disposable cluster and must never be pointed at a real environment.
+GitHub Actions runs the Java 8 build and tests on pushes and pull requests. A separate job creates disposable kind clusters, runs the live-cluster test, and exercises a pinned cert-manager upgrade including certificate issuance and a webhook validation change. It downloads public charts and container images; no AWS account or existing cluster credentials are required. The upgrade test modifies its disposable clusters and must never be pointed at a real environment.
 
 ## Findings and limitations
 
 The checker reports changed specs, removed or unserved API versions, storage version and conversion changes, removed stored versions, and selected OpenAPI schema changes (property removal, property type changes, and newly required fields). It also reports missing information and incomplete chart coverage as `UNKNOWN`. Chart CRDs under `crds/` have special Helm lifecycle behavior; templated CRDs can behave differently.
 
+For admission webhooks, the checker compares the `webhooks` lists of configurations with the same kind and name, and flags configurations present on only one side. Warnings identify changed webhook names and top-level fields without printing their values. Review changes to rules, selectors, endpoints, failure policy, timeouts and CA bundles. List ordering, API-server defaults and injected CA bundles can produce warnings without a meaningful behavior change. Conversely, unchanged configuration does **not** mean unchanged validation: webhook server code and admission behavior are not inspected. Test representative requests separately in a disposable environment.
+
 For spec and conversion comparisons, an omitted or null `spec.conversion` is treated as equivalent to exactly `strategy: None`, matching Kubernetes' [CRD defaulting](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1/defaults.go). Other server defaults and representation differences may still produce warnings.
 
 This is not a full Kubernetes schema compatibility validator. It does not evaluate CEL, defaults, enums, `additionalProperties`, list semantics, all pruning rules, custom-resource instances, conversion webhook availability, controller behavior, GitOps policies or release-specific instructions. Helm values only affect the opt-in rendering described above. Schema comparisons can contain false positives or miss breaking changes. `storedVersions` is not an inventory of actual objects. Always consult the chart's exact version upgrade guide and test backups and upgrades separately.
 
-JSON output includes `schemaVersion`, `mode`, input paths, `targetCrdCount`, `findings` and `complete`. `complete` is false when any uncertainty is reported. A report without warnings is **not** an assurance of safety. CRD specs can themselves contain sensitive data; avoid sharing generated reports without reviewing them.
+JSON output includes `schemaVersion`, `mode`, input paths, `targetCrdCount`, `targetWebhookConfigurationCount`, `findings` and `complete`. `complete` is false when any uncertainty is reported. A report without warnings is **not** an assurance of safety. CRD specs and diagnostics can contain sensitive data; avoid sharing generated reports without reviewing them.
 
 Exit codes:
 

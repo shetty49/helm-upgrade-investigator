@@ -40,6 +40,89 @@ public class ReliabilityTest {
         return false;
     }
 
+    private String webhook(String kind, String name, String policy) {
+        return "apiVersion: admissionregistration.k8s.io/v1\nkind: " + kind
+                + "\nmetadata:\n  name: " + name
+                + "\nwebhooks:\n- name: check.example.com\n  failurePolicy: " + policy
+                + "\n  clientConfig:\n    service:\n      name: webhook\n      namespace: default\n";
+    }
+
+    @Test public void comparesWebhookConfigurationsAndReportsUncertainty() throws Exception {
+        String old = webhook("ValidatingWebhookConfiguration", "validator", "Ignore");
+        String changed = old.replace("failurePolicy: Ignore", "failurePolicy: Fail");
+        Input baseline = Input.read(file("old.yaml", old));
+        Input target = Input.read(file("new.yaml", changed));
+        List<Finding> findings = new Analyzer().compare(baseline, target, false);
+        assertTrue(has(findings, "WEBHOOK_CONFIGURATION_CHANGED"));
+        assertTrue(has(findings, "WEBHOOK_BEHAVIOR_UNKNOWN"));
+        assertFalse(has(new Analyzer().compare(baseline, baseline, false), "WEBHOOK_CONFIGURATION_CHANGED"));
+        for (Finding finding : findings) {
+            if ("WEBHOOK_CONFIGURATION_CHANGED".equals(finding.code)) {
+                assertEquals("ValidatingWebhookConfiguration/validator", finding.resource);
+                assertTrue(finding.message.contains("check.example.com.failurePolicy"));
+            }
+        }
+        Input mutating = Input.rendered(webhook("MutatingWebhookConfiguration", "validator", "Fail"), "chart");
+        findings = new Analyzer().compare(baseline, mutating, false);
+        assertTrue(has(findings, "WEBHOOK_CONFIGURATION_ADDED"));
+        assertTrue(has(findings, "WEBHOOK_CONFIGURATION_REMOVED"));
+        assertTrue(has(new Analyzer().compare(new Input(), mutating, true), "WEBHOOK_CLUSTER_COVERAGE"));
+    }
+
+    @Test public void rejectsMalformedOrDuplicateWebhookConfigurations() throws Exception {
+        String webhook = webhook("ValidatingWebhookConfiguration", "validator", "Fail");
+        try {
+            Input.rendered(webhook + "---\n" + webhook, "chart");
+            fail("duplicate configurations must fail");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("duplicate webhook configuration"));
+        }
+        try {
+            Input.rendered(webhook.replace("admissionregistration.k8s.io/v1", "admissionregistration.k8s.io/v1beta1"), "chart");
+            fail("unsupported webhook API must fail");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("admissionregistration.k8s.io/v1"));
+        }
+        try {
+            Input.rendered(webhook.replace("  failurePolicy: Fail", "  failurePolicy: Fail\n- name: check.example.com"), "chart");
+            fail("duplicate webhook names must fail");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("duplicate webhook"));
+        }
+        Input hook = Input.rendered(webhook.replace("  name: validator\n",
+                "  name: validator\n  annotations:\n    helm.sh/hook: pre-upgrade\n"), "chart");
+        assertTrue(has(hook.limitations, "RENDERED_HOOK_WEBHOOK"));
+        Input empty = Input.rendered("apiVersion: admissionregistration.k8s.io/v1\n"
+                + "kind: ValidatingWebhookConfiguration\nmetadata:\n  name: empty\n", "chart");
+        assertTrue(empty.webhooks.get("ValidatingWebhookConfiguration/empty").webhooks.isEmpty());
+    }
+
+    @Test public void webhookFindingsIdentifyFieldsAndOrderWithoutPrintingValues() throws Exception {
+        String header = "apiVersion: admissionregistration.k8s.io/v1\nkind: MutatingWebhookConfiguration\n"
+                + "metadata:\n  name: mutator\nwebhooks:\n";
+        String first = "- name: first.example.com\n  clientConfig:\n    caBundle: secret-old\n";
+        String second = "- name: second.example.com\n  failurePolicy: Ignore\n";
+        Input old = Input.rendered(header + first + second, "old");
+        Input changed = Input.rendered(header + first.replace("secret-old", "secret-new") + second, "new");
+        Input reordered = Input.rendered(header + second + first, "reordered");
+        List<Finding> changedFindings = new Analyzer().compare(old, changed, false);
+        assertTrue(has(changedFindings, "WEBHOOK_CONFIGURATION_CHANGED"));
+        for (Finding finding : changedFindings) {
+            if ("WEBHOOK_CONFIGURATION_CHANGED".equals(finding.code)) {
+                assertTrue(finding.message.contains("first.example.com.clientConfig"));
+                assertFalse(finding.message.contains("secret-old"));
+                assertFalse(finding.message.contains("secret-new"));
+            }
+        }
+        for (Finding finding : new Analyzer().compare(old, reordered, false)) {
+            if ("WEBHOOK_CONFIGURATION_CHANGED".equals(finding.code)) {
+                assertTrue(finding.message.contains("webhook order"));
+                return;
+            }
+        }
+        fail("Expected a webhook ordering warning");
+    }
+
     @Test public void detectsStoppedVersionAndNestedFieldChanges() throws Exception {
         String oldSchema = "        type: object\n        properties:\n          list:\n"
                 + "            type: array\n            items:\n              type: object\n"

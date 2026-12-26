@@ -2,6 +2,8 @@ package dev.helminspector;
 
 import static org.junit.Assert.*;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -135,12 +137,34 @@ public class InvestigatorTest {
         }
         assertTrue(kubectl.toFile().setExecutable(true));
         Path target = file("target.yaml", crd(version("v1", true, true, "integer", null), null));
-        assertEquals(3, clusterProcess(target, "fixture"));
-        assertEquals(3, clusterProcess(target, "fixture-warning"));
-        assertEquals(3, clusterProcess(target, "missing"));
-        assertEquals(2, clusterProcess(target, "forbidden"));
-        assertEquals(2, clusterProcess(target, "bad-json"));
-        assertEquals(2, clusterProcess(target, "wrong-name"));
+        clusterProcess(target, "fixture", 3);
+        clusterProcess(target, "fixture-warning", 3);
+        clusterProcess(target, "missing", 3);
+        clusterProcess(target, "forbidden", 2);
+        clusterProcess(target, "bad-json", 2);
+        clusterProcess(target, "wrong-name", 2);
+    }
+
+    @Test public void clusterModeComparesTargetWebhookConfigurations() throws Exception {
+        Path kubectl = temp.getRoot().toPath().resolve("kubectl");
+        try (InputStream fixture = getClass().getResourceAsStream("/fake-kubectl")) {
+            assertNotNull(fixture);
+            Files.copy(fixture, kubectl);
+        }
+        assertTrue(kubectl.toFile().setExecutable(true));
+        Path target = file("target.yaml", crd(version("v1", true, true, "integer", null), null)
+                + "---\napiVersion: admissionregistration.k8s.io/v1\nkind: ValidatingWebhookConfiguration\n"
+                + "metadata:\n  name: validator\nwebhooks:\n- name: check.example.com\n  failurePolicy: Fail\n");
+        String text = clusterProcess(target, "fixture", 3);
+        assertTrue(text, text.contains("\"targetWebhookConfigurationCount\" : 1"));
+        assertTrue(text, text.contains("WEBHOOK_CONFIGURATION_CHANGED"));
+        assertTrue(text, text.contains("WEBHOOK_BEHAVIOR_UNKNOWN"));
+        assertTrue(text, text.contains("WEBHOOK_CLUSTER_COVERAGE"));
+        assertTrue(clusterProcess(target, "missing", 3).contains("WEBHOOK_CONFIGURATION_ADDED"));
+        Path onlyWebhook = file("webhook.yaml", "apiVersion: admissionregistration.k8s.io/v1\n"
+                + "kind: ValidatingWebhookConfiguration\nmetadata:\n  name: validator\nwebhooks: []\n");
+        assertTrue(clusterProcess(onlyWebhook, "webhook-denied", 2).contains("fixture authorization denied"));
+        assertTrue(clusterProcess(onlyWebhook, "webhook-wrong", 2).contains("unexpected webhook configuration"));
     }
 
     @Test public void optInHelmRenderingUsesReleaseContextAndSurfacesDiagnostics() throws Exception {
@@ -163,7 +187,7 @@ public class InvestigatorTest {
         String[] common = {"--target", newChart.toString(), "--baseline", oldChart.toString(), "--render-helm",
                 "--release", "example", "--namespace", "team-a", "--kube-version", "1.36.4",
                 "--baseline-values", oldValues.toString(), "--target-values", newValues.toString(), "--format", "json"};
-        String output = helmProcess(common, 3);
+        String output = cliProcess(common, 3);
         assertTrue(output, output.contains("\"targetCrdCount\" : 1"));
         assertTrue(output, output.contains("SCHEMA_TYPE_CHANGED"));
         assertTrue(output, output.contains("HELM_RENDER_SCOPE"));
@@ -174,11 +198,11 @@ public class InvestigatorTest {
         String[] broken = {"--target", brokenChart.toString(), "--baseline", oldChart.toString(), "--render-helm",
                 "--release", "example", "--namespace", "team-a", "--kube-version", "1.36.4",
                 "--baseline-values", oldValues.toString(), "--target-values", newValues.toString()};
-        assertTrue(helmProcess(broken, 2).contains("fixture Helm failure"));
+        assertTrue(cliProcess(broken, 2).contains("fixture Helm failure"));
         broken[1] = invalidChart.toString();
-        assertTrue(helmProcess(broken, 2).contains("Invalid YAML"));
+        assertTrue(cliProcess(broken, 2).contains("Invalid YAML"));
         broken[1] = oversizedChart.toString();
-        assertTrue(helmProcess(broken, 2).contains("exceeded"));
+        assertTrue(cliProcess(broken, 2).contains("exceeded"));
     }
 
     @Test public void defaultChartScanDoesNotRenderTemplates() throws Exception {
@@ -190,6 +214,88 @@ public class InvestigatorTest {
         Input input = Input.read(chart);
         assertTrue(input.crds.isEmpty());
         assertTrue(has(new Analyzer().compare(input, input, false), "NO_TARGET_CRDS"));
+    }
+
+    @Test public void webhookRuntimeTestsOneOrTwoContextsAndReportsExpectedOutcomes() throws Exception {
+        installFakeKubectl();
+        file("object.yaml", "apiVersion: example.com/v1\nkind: Widget\nmetadata:\n  name: test\n");
+        Path one = file("one.yaml", "cases:\n- name: check\n  manifest: object.yaml\n"
+                + "  expected: {outcome: accepted}\n");
+        String[] single = {"--webhook-tests", one.toString(), "--context", "runtime-old", "--format", "json"};
+        JsonNode report = new ObjectMapper().readTree(cliProcess(single, 3));
+        assertEquals("webhook-runtime", report.path("mode").asText());
+        assertEquals("accepted", report.at("/cases/0/primary/outcome").asText());
+        assertTrue(report.at("/cases/0/primary/matchesExpected").asBoolean());
+        String[] allowed = {"--webhook-tests", one.toString(), "--context", "runtime-old", "--format", "json", "--allow-unknown"};
+        cliProcess(allowed, 0);
+        allowed[3] = "runtime-warning";
+        assertTrue(cliProcess(allowed, 0).contains("WEBHOOK_RUNTIME_DIAGNOSTIC"));
+
+        Path two = file("two.yaml", "cases:\n- name: check\n  manifest: object.yaml\n"
+                + "  expected: {outcome: accepted}\n"
+                + "  compareExpected: {outcome: denied, webhook: check.example.com}\n");
+        String[] comparison = {"--webhook-tests", two.toString(), "--context", "runtime-old",
+                "--compare-context", "runtime-new", "--format", "json", "--allow-unknown"};
+        String output = cliProcess(comparison, 1);
+        report = new ObjectMapper().readTree(output);
+        assertEquals("denied", report.at("/cases/0/comparison/outcome").asText());
+        assertEquals("check.example.com", report.at("/cases/0/comparison/webhook").asText());
+        assertTrue(report.at("/cases/0/comparison/matchesExpected").asBoolean());
+        assertTrue(output.contains("WEBHOOK_RUNTIME_OUTCOME_CHANGED"));
+        assertFalse(output.contains("WEBHOOK_RUNTIME_EXPECTATION_MISMATCH"));
+
+        comparison[5] = "runtime-other";
+        output = cliProcess(comparison, 1);
+        assertTrue(output.contains("WEBHOOK_RUNTIME_EXPECTATION_MISMATCH"));
+    }
+
+    @Test public void webhookRuntimeDoesNotConfuseErrorsWithDenials() throws Exception {
+        installFakeKubectl();
+        file("object.yaml", "apiVersion: example.com/v1\nkind: Widget\nmetadata:\n  name: test\n");
+        Path cases = file("cases.yaml", "cases:\n- name: check\n  manifest: object.yaml\n"
+                + "  expected: {outcome: denied, webhook: check.example.com}\n");
+        String[] args = {"--webhook-tests", cases.toString(), "--context", "runtime-fail", "--format", "json", "--allow-unknown"};
+        String output = cliProcess(args, 3);
+        JsonNode report = new ObjectMapper().readTree(output);
+        assertEquals("unknown", report.at("/cases/0/primary/outcome").asText());
+        assertTrue(report.at("/cases/0/primary/matchesExpected").isNull());
+        assertTrue(output.contains("WEBHOOK_RUNTIME_ERROR"));
+        assertTrue(output.contains("permission denied"));
+        args[3] = "runtime-new";
+        report = new ObjectMapper().readTree(cliProcess(args, 0));
+        assertTrue(report.at("/cases/0/primary/matchesExpected").asBoolean());
+    }
+
+    @Test public void webhookRuntimeValidatesAllCasesBeforeContactingCluster() throws Exception {
+        installFakeKubectl();
+        file("object.yaml", "apiVersion: example.com/v1\nkind: Widget\nmetadata:\n  name: test\n");
+        file("multiple.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: first}\n---\n"
+                + "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: second}\n");
+        Path cases = file("cases.yaml", "cases:\n- name: first\n  manifest: object.yaml\n"
+                + "  expected: {outcome: accepted}\n- name: second\n  manifest: multiple.yaml\n"
+                + "  expected: {outcome: accepted}\n");
+        String[] args = {"--webhook-tests", cases.toString(), "--context", "runtime-marker"};
+        assertTrue(cliProcess(args, 2).contains("exactly one YAML document"));
+        assertFalse(Files.exists(temp.getRoot().toPath().resolve("runtime-marker")));
+        Files.write(cases, ("cases:\n- name: check\n  manifest: object.yaml\n"
+                + "  expected: {outcome: denied}\n").getBytes(StandardCharsets.UTF_8));
+        assertTrue(cliProcess(args, 2).contains("webhook must be a non-empty string"));
+        assertFalse(Files.exists(temp.getRoot().toPath().resolve("runtime-marker")));
+        Files.write(cases, ("cases:\n- name: check\n  manifest: object.yaml\n"
+                + "  expected: {outcome: accepted}\n").getBytes(StandardCharsets.UTF_8));
+        String[] comparison = {"--webhook-tests", cases.toString(), "--context", "runtime-marker",
+                "--compare-context", "runtime-new"};
+        assertTrue(cliProcess(comparison, 2).contains("compareExpected is required"));
+        assertFalse(Files.exists(temp.getRoot().toPath().resolve("runtime-marker")));
+    }
+
+    private void installFakeKubectl() throws Exception {
+        Path kubectl = temp.getRoot().toPath().resolve("kubectl");
+        try (InputStream fixture = getClass().getResourceAsStream("/fake-kubectl")) {
+            assertNotNull(fixture);
+            Files.copy(fixture, kubectl);
+        }
+        assertTrue(kubectl.toFile().setExecutable(true));
     }
 
     @Test public void renderOptionsRequireExplicitValidContext() throws Exception {
@@ -221,9 +327,13 @@ public class InvestigatorTest {
                 + crd(version("v1", true, true, "{{ .Values.fieldType }}", null), null)
                 + "{{- end }}\n";
         Files.write(chart.resolve("templates/widget.yaml"), template.getBytes(StandardCharsets.UTF_8));
-        Path oldValues = file("old.yaml", "enabled: true\nfieldType: string\n");
-        Path newValues = file("new.yaml", "enabled: true\nfieldType: integer\n");
-        Path disabledValues = file("disabled.yaml", "enabled: false\n");
+        Files.write(chart.resolve("templates/webhook.yaml"), ("apiVersion: admissionregistration.k8s.io/v1\n"
+                + "kind: ValidatingWebhookConfiguration\nmetadata:\n  name: validator\n"
+                + "webhooks:\n- name: check.example.com\n  failurePolicy: {{ .Values.failurePolicy }}\n")
+                .getBytes(StandardCharsets.UTF_8));
+        Path oldValues = file("old.yaml", "enabled: true\nfieldType: string\nfailurePolicy: Ignore\n");
+        Path newValues = file("new.yaml", "enabled: true\nfieldType: integer\nfailurePolicy: Fail\n");
+        Path disabledValues = file("disabled.yaml", "enabled: false\nfailurePolicy: Fail\n");
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         ByteArrayOutputStream errors = new ByteArrayOutputStream();
         String[] args = {"--target", chart.toString(), "--baseline", chart.toString(), "--render-helm",
@@ -232,7 +342,10 @@ public class InvestigatorTest {
         assertEquals(errors.toString("UTF-8"), 3, Main.run(args, new PrintStream(output), new PrintStream(errors)));
         String text = output.toString("UTF-8");
         assertTrue(text, text.contains("\"targetCrdCount\" : 1"));
+        assertTrue(text, text.contains("\"targetWebhookConfigurationCount\" : 1"));
         assertTrue(text, text.contains("SCHEMA_TYPE_CHANGED"));
+        assertTrue(text, text.contains("WEBHOOK_CONFIGURATION_CHANGED"));
+        assertTrue(text, text.contains("WEBHOOK_BEHAVIOR_UNKNOWN"));
         output.reset();
         errors.reset();
         args[14] = disabledValues.toString();
@@ -374,7 +487,7 @@ public class InvestigatorTest {
         return output.toByteArray();
     }
 
-    private int clusterProcess(Path target, String context) throws Exception {
+    private String clusterProcess(Path target, String context, int expectedExit) throws Exception {
         String javaCommand = java.nio.file.Paths.get(System.getProperty("java.home"), "bin", "java").toString();
         ProcessBuilder builder = new ProcessBuilder(javaCommand, "-cp", System.getProperty("surefire.test.class.path"),
                 Main.class.getName(), "--target", target.toString(), "--context", context, "--format", "json");
@@ -398,10 +511,11 @@ public class InvestigatorTest {
         if ("missing".equals(context)) assertTrue(text, text.contains("NOT_INSTALLED"));
         if ("forbidden".equals(context)) assertTrue(text, text.contains("fixture authorization denied"));
         if ("wrong-name".equals(context)) assertTrue(text, text.contains("unexpected CRD name"));
-        return exit;
+        assertEquals(text, expectedExit, exit);
+        return text;
     }
 
-    private String helmProcess(String[] args, int expectedExit) throws Exception {
+    private String cliProcess(String[] args, int expectedExit) throws Exception {
         java.util.List<String> command = new java.util.ArrayList<String>();
         command.add(java.nio.file.Paths.get(System.getProperty("java.home"), "bin", "java").toString());
         command.add("-cp");
@@ -411,6 +525,7 @@ public class InvestigatorTest {
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.environment().put("PATH", temp.getRoot().getAbsolutePath() + java.io.File.pathSeparator
                 + System.getenv("PATH"));
+        builder.environment().put("WEBHOOK_TEST_MARKER", temp.getRoot().toPath().resolve("runtime-marker").toString());
         builder.redirectErrorStream(true);
         Process process = builder.start();
         ByteArrayOutputStream output = new ByteArrayOutputStream();
