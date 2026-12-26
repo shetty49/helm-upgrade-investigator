@@ -8,11 +8,23 @@ An experimental, offline-first Java 8 CLI for reviewing selected CRD and admissi
 - Optional: `kubectl` and read permission for the specific cluster-scoped CRDs and admission webhook configurations being checked.
 - Optional: Helm 3 on `PATH` for explicit `--render-helm` mode. Without it, Helm is not required.
 
+## Build and run
+
+Version `0.1.0-rc.1` is an experimental release candidate. Build it from source:
+
 ```sh
-mvn package
-java -jar target/helm-upgrade-investigator-0.1.0-SNAPSHOT.jar \
+mvn clean verify
+java -jar target/helm-upgrade-investigator-0.1.0-rc.1.jar \
   --baseline examples/before.yaml --target examples/after.yaml
 ```
+
+For a downloaded JAR, verify its published SHA-256 checksum before running it:
+use `shasum -a 256 helm-upgrade-investigator-0.1.0-rc.1.jar` on macOS, or
+`sha256sum helm-upgrade-investigator-0.1.0-rc.1.jar` on Linux, and compare the
+result with the checksum published alongside the release. A checksum detects
+corruption; obtain it from a trusted source, since it does not by itself prove
+authenticity. Then use `java -jar` with the downloaded JAR path and the options
+shown below.
 
 Inputs are a YAML/JSON file containing supported CRDs and/or `admissionregistration.k8s.io/v1` validating or mutating webhook configurations (multiple YAML documents supported), or an unpacked Helm chart directory containing `Chart.yaml`. By default, the checker reads the root `crds/` directory and CRDs from bundled subcharts in `charts/`, including `.tgz` subchart archives. Webhook configurations in templates require opt-in rendering. It does not evaluate dependency conditions, tags or values, so subchart enablement is unknown and related findings are conditional. A top-level `.tgz` must be unpacked first.
 
@@ -21,7 +33,7 @@ Inputs are a YAML/JSON file containing supported CRDs and/or `admissionregistrat
 Charts such as cert-manager define CRDs in templates, so a default scan can report `NO_TARGET_CRDS`. To opt in to local Helm rendering, provide the release name and namespace:
 
 ```sh
-java -jar target/helm-upgrade-investigator-0.1.0-SNAPSHOT.jar \
+java -jar target/helm-upgrade-investigator-0.1.0-rc.1.jar \
   --baseline ./old-chart --target ./new-chart \
   --render-helm --release my-release --namespace my-namespace \
   --kube-version 1.36.4 \
@@ -37,7 +49,7 @@ Alternatively, if a vendor publishes separate CRD manifests for the versions bei
 To compare target CRDs against a cluster, provide an explicit context:
 
 ```sh
-java -jar target/helm-upgrade-investigator-0.1.0-SNAPSHOT.jar \
+java -jar target/helm-upgrade-investigator-0.1.0-rc.1.jar \
   --target ./unpacked-chart --context my-cluster-context --format json
 ```
 
@@ -50,7 +62,7 @@ Successful `kubectl` diagnostics are included as `UNKNOWN` findings; command fai
 When the target is an unpacked chart named `kyverno`, add `--check-kyverno-legacy-policies` to a cluster-mode comparison:
 
 ```sh
-java -jar target/helm-upgrade-investigator-0.1.0-SNAPSHOT.jar \
+java -jar target/helm-upgrade-investigator-0.1.0-rc.1.jar \
   --target ./kyverno-chart --context my-cluster-context \
   --check-kyverno-legacy-policies --format json
 ```
@@ -78,7 +90,7 @@ cases:
 Test one context:
 
 ```sh
-java -jar target/helm-upgrade-investigator-0.1.0-SNAPSHOT.jar \
+java -jar target/helm-upgrade-investigator-0.1.0-rc.1.jar \
   --webhook-tests ./cases.yaml --context old-test-cluster --format json
 ```
 
@@ -133,3 +145,8 @@ No telemetry, AI provider, or automatic upgrade is included. This project is not
 ## Contributing
 
 Build and run the offline suite with `mvn clean verify` on Java 8 or later. Set `HELM_INSPECTOR_TEST_HELM=yes` to include a local Helm rendering test. If `actionlint` is installed, run `actionlint -shellcheck= -pyflakes=` from the repository root to reproduce workflow validation. Add focused regression tests for changes, describe any remaining uncertainty, and avoid committing credentials or cluster reports. The live test is opt-in; the CI upgrade tests are intended only for their disposable kind clusters.
+
+## License
+
+This project is licensed under the [Apache License 2.0](LICENSE). The packaged
+JAR also contains dependency licenses and notices in `META-INF`.
