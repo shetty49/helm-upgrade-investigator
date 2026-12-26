@@ -7,6 +7,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -45,6 +46,16 @@ final class Input {
         } else {
             throw new IllegalArgumentException(path + ": input does not exist or is not a regular file");
         }
+        return input;
+    }
+
+    static Input rendered(String yaml, String label) {
+        Input input = new Input();
+        input.limitations.add(new Finding("UNKNOWN", "HELM_RENDER_SCOPE", null,
+                "Only top-level CRDs in Helm's offline output are compared. Hooks, runtime behavior, cluster lookups, "
+                        + "API discovery and whether CRDs come from crds/ or templates are not established."));
+        input.readStream(new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)), "rendered-chart",
+                "helm output for " + label, true);
         return input;
     }
 
@@ -219,6 +230,10 @@ final class Input {
     }
 
     private void readStream(InputStream stream, String origin, String label) {
+        readStream(stream, origin, label, false);
+    }
+
+    private void readStream(InputStream stream, String origin, String label, boolean rendered) {
         LoaderOptions options = new LoaderOptions();
         options.setAllowDuplicateKeys(false);
         options.setCodePointLimit(10 * 1024 * 1024);
@@ -233,7 +248,18 @@ final class Input {
                 validateTree(document, Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>()),
                         Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>()), 0);
                 Map<String, Object> object = Crd.map(document, label + " document " + index);
+                if (rendered && !"CustomResourceDefinition".equals(object.get("kind"))) {
+                    if ("List".equals(object.get("kind"))) {
+                        limitations.add(new Finding("UNKNOWN", "RENDERED_LIST_SKIPPED", null,
+                                "A rendered Kubernetes List was not inspected; it may contain CRDs."));
+                    }
+                    continue;
+                }
                 Crd crd = new Crd(object, origin);
+                if (rendered && hasHook(object)) {
+                    limitations.add(new Finding("UNKNOWN", "RENDERED_HOOK_CRD", crd.name,
+                            "This CRD is a Helm hook; whether and when it runs is not established."));
+                }
                 if (crds.put(crd.name, crd) != null) {
                     throw new IllegalArgumentException(label + ": duplicate CRD " + crd.name);
                 }
@@ -241,6 +267,13 @@ final class Input {
         } catch (org.yaml.snakeyaml.error.YAMLException e) {
             throw new IllegalArgumentException("Invalid YAML in " + label + ": " + e.getMessage(), e);
         }
+    }
+
+    private static boolean hasHook(Map<String, Object> object) {
+        Object metadata = object.get("metadata");
+        if (!(metadata instanceof Map)) return false;
+        Object annotations = ((Map<?, ?>) metadata).get("annotations");
+        return annotations instanceof Map && ((Map<?, ?>) annotations).containsKey("helm.sh/hook");
     }
 
     private static void validateTree(Object node, Set<Object> active, Set<Object> visited, int depth) {

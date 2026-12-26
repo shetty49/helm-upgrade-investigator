@@ -1,0 +1,12 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: after-upgrade
+  namespace: default
+spec:
+  secretName: after-upgrade-tls
+  dnsNames:
+    - after.example.test
+  issuerRef:
+    name: upgrade-test
+    kind: Issuer

@@ -60,6 +60,12 @@ public class InvestigatorTest {
         assertTrue(has(findings, "SCHEMA_TYPE_CHANGED"));
         assertTrue(has(findings, "SCHEMA_REQUIRED_ADDED"));
         assertFalse(has(findings, "STORED_VERSIONS_UNKNOWN"));
+        for (Finding finding : findings) {
+            if ("SCHEMA_REQUIRED_ADDED".equals(finding.code)) {
+                assertTrue(finding.message.contains("field foo"));
+                assertTrue(finding.message.contains("existing objects and defaulting"));
+            }
+        }
     }
 
     @Test public void warnsAboutChartLifecycleAndUnobservedStoredVersions() throws Exception {
@@ -135,6 +141,105 @@ public class InvestigatorTest {
         assertEquals(2, clusterProcess(target, "forbidden"));
         assertEquals(2, clusterProcess(target, "bad-json"));
         assertEquals(2, clusterProcess(target, "wrong-name"));
+    }
+
+    @Test public void optInHelmRenderingUsesReleaseContextAndSurfacesDiagnostics() throws Exception {
+        Path helm = temp.getRoot().toPath().resolve("helm");
+        try (InputStream fixture = getClass().getResourceAsStream("/fake-helm")) {
+            assertNotNull(fixture);
+            Files.copy(fixture, helm);
+        }
+        assertTrue(helm.toFile().setExecutable(true));
+        Path oldChart = temp.newFolder("old-chart").toPath();
+        Path newChart = temp.newFolder("new-chart").toPath();
+        Path brokenChart = temp.newFolder("broken-chart").toPath();
+        Path invalidChart = temp.newFolder("invalid-chart").toPath();
+        Path oversizedChart = temp.newFolder("oversized-chart").toPath();
+        for (Path chart : new Path[]{oldChart, newChart, brokenChart, invalidChart, oversizedChart}) {
+            Files.write(chart.resolve("Chart.yaml"), "name: example\n".getBytes(StandardCharsets.UTF_8));
+        }
+        Path oldValues = file("old-values.yaml", "{}\n");
+        Path newValues = file("new-values.yaml", "{}\n");
+        String[] common = {"--target", newChart.toString(), "--baseline", oldChart.toString(), "--render-helm",
+                "--release", "example", "--namespace", "team-a", "--kube-version", "1.36.4",
+                "--baseline-values", oldValues.toString(), "--target-values", newValues.toString(), "--format", "json"};
+        String output = helmProcess(common, 3);
+        assertTrue(output, output.contains("\"targetCrdCount\" : 1"));
+        assertTrue(output, output.contains("SCHEMA_TYPE_CHANGED"));
+        assertTrue(output, output.contains("HELM_RENDER_SCOPE"));
+        assertTrue(output, output.contains("HELM_RENDER_CONTEXT"));
+        assertTrue(output, output.contains("HELM_DIAGNOSTIC"));
+        assertFalse(output, output.contains("HELM_CRDS_LIFECYCLE"));
+
+        String[] broken = {"--target", brokenChart.toString(), "--baseline", oldChart.toString(), "--render-helm",
+                "--release", "example", "--namespace", "team-a", "--kube-version", "1.36.4",
+                "--baseline-values", oldValues.toString(), "--target-values", newValues.toString()};
+        assertTrue(helmProcess(broken, 2).contains("fixture Helm failure"));
+        broken[1] = invalidChart.toString();
+        assertTrue(helmProcess(broken, 2).contains("Invalid YAML"));
+        broken[1] = oversizedChart.toString();
+        assertTrue(helmProcess(broken, 2).contains("exceeded"));
+    }
+
+    @Test public void defaultChartScanDoesNotRenderTemplates() throws Exception {
+        Path chart = temp.newFolder("chart").toPath();
+        Files.write(chart.resolve("Chart.yaml"), "name: example\n".getBytes(StandardCharsets.UTF_8));
+        Files.createDirectory(chart.resolve("templates"));
+        Files.write(chart.resolve("templates/widget.yaml"), crd(version("v1", true, true, "string", null), null)
+                .getBytes(StandardCharsets.UTF_8));
+        Input input = Input.read(chart);
+        assertTrue(input.crds.isEmpty());
+        assertTrue(has(new Analyzer().compare(input, input, false), "NO_TARGET_CRDS"));
+    }
+
+    @Test public void renderOptionsRequireExplicitValidContext() throws Exception {
+        Path chart = temp.newFolder("chart").toPath();
+        Files.write(chart.resolve("Chart.yaml"), "name: example\n".getBytes(StandardCharsets.UTF_8));
+        ByteArrayOutputStream errors = new ByteArrayOutputStream();
+        PrintStream output = new PrintStream(new ByteArrayOutputStream());
+        PrintStream error = new PrintStream(errors);
+        assertEquals(2, Main.run(new String[]{"--target", chart.toString(), "--baseline", chart.toString(),
+                "--release", "example"}, output, error));
+        assertTrue(errors.toString("UTF-8").contains("requires --render-helm"));
+        errors.reset();
+        assertEquals(2, Main.run(new String[]{"--target", chart.toString(), "--baseline", chart.toString(),
+                "--render-helm", "--release", "-invalid", "--namespace", "default"}, output, error));
+        assertTrue(errors.toString("UTF-8").contains("valid --release"));
+        errors.reset();
+        assertEquals(2, Main.run(new String[]{"--target", chart.toString(), "--baseline", chart.toString(),
+                "--render-helm", "--release", "example"}, output, error));
+        assertTrue(errors.toString("UTF-8").contains("requires --namespace"));
+    }
+
+    @Test public void rendersRealHelmTemplatesWithDifferentValues() throws Exception {
+        org.junit.Assume.assumeTrue("yes".equals(System.getenv("HELM_INSPECTOR_TEST_HELM")));
+        Path chart = temp.newFolder("chart").toPath();
+        Files.write(chart.resolve("Chart.yaml"), "apiVersion: v2\nname: example\nversion: 1.0.0\n"
+                .getBytes(StandardCharsets.UTF_8));
+        Files.createDirectory(chart.resolve("templates"));
+        String template = "{{- if .Values.enabled }}\n"
+                + crd(version("v1", true, true, "{{ .Values.fieldType }}", null), null)
+                + "{{- end }}\n";
+        Files.write(chart.resolve("templates/widget.yaml"), template.getBytes(StandardCharsets.UTF_8));
+        Path oldValues = file("old.yaml", "enabled: true\nfieldType: string\n");
+        Path newValues = file("new.yaml", "enabled: true\nfieldType: integer\n");
+        Path disabledValues = file("disabled.yaml", "enabled: false\n");
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        ByteArrayOutputStream errors = new ByteArrayOutputStream();
+        String[] args = {"--target", chart.toString(), "--baseline", chart.toString(), "--render-helm",
+                "--release", "example", "--namespace", "default", "--kube-version", "1.36.4",
+                "--baseline-values", oldValues.toString(), "--target-values", newValues.toString(), "--format", "json"};
+        assertEquals(errors.toString("UTF-8"), 3, Main.run(args, new PrintStream(output), new PrintStream(errors)));
+        String text = output.toString("UTF-8");
+        assertTrue(text, text.contains("\"targetCrdCount\" : 1"));
+        assertTrue(text, text.contains("SCHEMA_TYPE_CHANGED"));
+        output.reset();
+        errors.reset();
+        args[14] = disabledValues.toString();
+        assertEquals(errors.toString("UTF-8"), 3, Main.run(args, new PrintStream(output), new PrintStream(errors)));
+        text = output.toString("UTF-8");
+        assertTrue(text, text.contains("\"targetCrdCount\" : 0"));
+        assertTrue(text, text.contains("NO_TARGET_CRDS"));
     }
 
     @Test public void readsCrdFromOptInLiveCluster() throws Exception {
@@ -294,5 +399,29 @@ public class InvestigatorTest {
         if ("forbidden".equals(context)) assertTrue(text, text.contains("fixture authorization denied"));
         if ("wrong-name".equals(context)) assertTrue(text, text.contains("unexpected CRD name"));
         return exit;
+    }
+
+    private String helmProcess(String[] args, int expectedExit) throws Exception {
+        java.util.List<String> command = new java.util.ArrayList<String>();
+        command.add(java.nio.file.Paths.get(System.getProperty("java.home"), "bin", "java").toString());
+        command.add("-cp");
+        command.add(System.getProperty("surefire.test.class.path"));
+        command.add(Main.class.getName());
+        java.util.Collections.addAll(command, args);
+        ProcessBuilder builder = new ProcessBuilder(command);
+        builder.environment().put("PATH", temp.getRoot().getAbsolutePath() + java.io.File.pathSeparator
+                + System.getenv("PATH"));
+        builder.redirectErrorStream(true);
+        Process process = builder.start();
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        byte[] buffer = new byte[4096];
+        int count;
+        try (InputStream stream = process.getInputStream()) {
+            while ((count = stream.read(buffer)) != -1) output.write(buffer, 0, count);
+        }
+        int exit = process.waitFor();
+        String text = output.toString("UTF-8");
+        assertEquals(text, expectedExit, exit);
+        return text;
     }
 }

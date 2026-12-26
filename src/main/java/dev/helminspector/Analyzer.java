@@ -28,7 +28,8 @@ final class Analyzer {
             }
             if (!comparableSpec(previous.spec).equals(comparableSpec(next.spec))) {
                 add("WARNING", "SPEC_CHANGED", next.name,
-                        "CRD specs differ. Differences can include defaults or ordering; review the target against the live CRD.");
+                        "CRD specs differ; compare the baseline and target specs before upgrading. "
+                                + "Differences can include defaults or ordering and do not alone prove incompatibility.");
                 if ("chart-crds".equals(next.origin)) {
                     add("WARNING", "HELM_CRDS_LIFECYCLE", next.name,
                             "Target is in the chart's crds/ directory. Helm does not upgrade existing CRDs through this mechanism; external tooling or hooks may act separately.");
@@ -50,7 +51,8 @@ final class Analyzer {
                     add("WARNING", "VERSION_REMOVED", next.name, "Target removes API version " + version + "; verify clients and stored objects are migrated.");
                 } else {
                     if (Boolean.TRUE.equals(entry.getValue().get("served")) && Boolean.FALSE.equals(nextVersion.get("served"))) {
-                        add("WARNING", "VERSION_NOT_SERVED", next.name, "Target stops serving API version " + version + "; clients using it may fail.");
+                        add("WARNING", "VERSION_NOT_SERVED", next.name, "Target stops serving API version " + version
+                                + "; identify and migrate clients using it before the upgrade.");
                     }
                     compareSchema(next.name, version, entry.getValue(), nextVersion);
                 }
@@ -97,7 +99,8 @@ final class Analyzer {
         Object oldSchema = before.get("schema");
         Object newSchema = after.get("schema");
         if (oldSchema == null || newSchema == null) {
-            add("UNKNOWN", "SCHEMA_MISSING", name, "Schema for " + version + " is missing; compatibility cannot be assessed.");
+            add("UNKNOWN", "SCHEMA_MISSING", name, "Schema for " + version
+                    + " is missing; supply complete CRD schemas before assessing compatibility.");
             return;
         }
         Map<String, Object> oldWrapper = Crd.map(oldSchema, "old schema");
@@ -112,20 +115,28 @@ final class Analyzer {
 
     private void schemaNode(String name, String version, String path, Map<String, Object> before, Map<String, Object> after) {
         if (before.get("type") != null && after.get("type") != null && !before.get("type").equals(after.get("type"))) {
-            add("WARNING", "SCHEMA_TYPE_CHANGED", name, version + " " + path + ": type changed; existing objects or clients may be incompatible.");
+            Object oldType = before.get("type");
+            Object newType = after.get("type");
+            String change = oldType instanceof String && newType instanceof String
+                    ? "type changed from " + oldType + " to " + newType
+                    : "type changed";
+            add("WARNING", "SCHEMA_TYPE_CHANGED", name, version + " " + path + ": " + change
+                    + "; check existing objects and clients for compatibility.");
         }
         Set<String> oldRequired = stringSet(before.get("required"), "required");
         Set<String> newRequired = stringSet(after.get("required"), "required");
         newRequired.removeAll(oldRequired);
         for (String field : new java.util.TreeSet<String>(newRequired)) {
-            add("WARNING", "SCHEMA_REQUIRED_ADDED", name, version + " " + path + ": field " + field + " is newly required.");
+            add("WARNING", "SCHEMA_REQUIRED_ADDED", name, version + " " + path + ": field " + field
+                    + " is newly required; check existing objects and defaulting for validation failures.");
         }
         Map<String, Object> oldProperties = properties(before);
         Map<String, Object> newProperties = properties(after);
         for (Map.Entry<String, Object> field : oldProperties.entrySet()) {
             String childPath = path + "." + field.getKey();
             if (!newProperties.containsKey(field.getKey())) {
-                add("WARNING", "SCHEMA_FIELD_REMOVED", name, version + " " + childPath + ": field is no longer defined; review pruning and compatibility.");
+                add("WARNING", "SCHEMA_FIELD_REMOVED", name, version + " " + childPath
+                        + ": field is no longer defined and existing data may be pruned; review stored objects and clients.");
             } else {
                 schemaNode(name, version, childPath, Crd.map(field.getValue(), "old schema property"),
                         Crd.map(newProperties.get(field.getKey()), "target schema property"));

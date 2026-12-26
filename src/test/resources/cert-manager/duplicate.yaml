@@ -1,0 +1,13 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: duplicate-dns-test
+  namespace: default
+spec:
+  secretName: duplicate-dns-test-tls
+  dnsNames:
+    - duplicate.example.test
+    - duplicate.example.test
+  issuerRef:
+    name: upgrade-test
+    kind: Issuer

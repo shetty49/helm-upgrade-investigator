@@ -23,12 +23,14 @@ jobs:
           java-version: '8'
           cache: maven
       - name: Build and test
+        env:
+          HELM_INSPECTOR_TEST_HELM: 'yes'
         run: mvn -B --no-transfer-progress clean verify
 
   kubernetes:
     name: Kubernetes integration
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       HELM_INSPECTOR_TEST_CONTEXT: kind-helm-investigator-ci
     steps:
@@ -45,7 +47,7 @@ jobs:
           KUBECONFIG: ${{ runner.temp }}/helm-investigator-kubeconfig
         run: >-
           kind create cluster --name helm-investigator-ci
-          --image kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+          --image kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
           --kubeconfig "$KUBECONFIG" --wait 120s
       - name: Install test CRD
         env:
@@ -57,6 +59,13 @@ jobs:
         env:
           KUBECONFIG: ${{ runner.temp }}/helm-investigator-kubeconfig
         run: mvn -B --no-transfer-progress -Dtest=InvestigatorTest#readsCrdFromOptInLiveCluster test
+      - name: Build CLI for upgrade test
+        run: mvn -B --no-transfer-progress -DskipTests package
+      - name: Test real cert-manager upgrade
+        env:
+          KUBECONFIG: ${{ runner.temp }}/helm-investigator-kubeconfig
+          HELM_INSPECTOR_DESTRUCTIVE_TEST: 'yes'
+        run: sh src/test/integration/cert-manager-upgrade.sh
       - name: Remove disposable cluster
         if: always()
         env:

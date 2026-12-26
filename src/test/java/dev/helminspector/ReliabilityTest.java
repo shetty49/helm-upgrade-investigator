@@ -55,6 +55,46 @@ public class ReliabilityTest {
         assertTrue(has(findings, "VERSION_NOT_SERVED"));
         assertTrue(has(findings, "SCHEMA_FIELD_REMOVED"));
         assertFalse(has(findings, "VERSION_REMOVED"));
+        for (Finding finding : findings) {
+            if ("SCHEMA_FIELD_REMOVED".equals(finding.code)) {
+                assertTrue(finding.message.contains("$.list[].oldField"));
+                assertTrue(finding.message.contains("stored objects and clients"));
+            }
+        }
+    }
+
+    @Test public void renderedListsAndHookCrdsRemainUncertain() throws Exception {
+        String hook = crd(version("v1", true, true, "        type: object\n"), null)
+                .replace("  name: widgets.example.com\n",
+                        "  name: widgets.example.com\n  annotations:\n    helm.sh/hook: pre-upgrade\n");
+        Input input = Input.rendered("apiVersion: v1\nkind: List\nitems: []\n---\n" + hook, "chart");
+        assertEquals(1, input.crds.size());
+        assertTrue(has(input.limitations, "HELM_RENDER_SCOPE"));
+        assertTrue(has(input.limitations, "RENDERED_LIST_SKIPPED"));
+        assertTrue(has(input.limitations, "RENDERED_HOOK_CRD"));
+        try {
+            Input.rendered(hook + "---\n" + hook, "chart");
+            fail("duplicate rendered CRDs must fail");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("duplicate CRD"));
+        }
+    }
+
+    @Test public void schemaTypeFindingIncludesEvidenceAndAction() throws Exception {
+        String oldSchema = "        type: object\n        properties:\n          foo:\n            type: string\n";
+        String newSchema = oldSchema.replace("type: string", "type: integer");
+        List<Finding> findings = new Analyzer().compare(
+                Input.read(file("old.yaml", crd(version("v1", true, true, oldSchema), "v1"))),
+                Input.read(file("new.yaml", crd(version("v1", true, true, newSchema), "v1"))), false);
+        for (Finding finding : findings) {
+            if ("SCHEMA_TYPE_CHANGED".equals(finding.code)) {
+                assertTrue(finding.message.contains("v1 $.foo"));
+                assertTrue(finding.message.contains("string to integer"));
+                assertTrue(finding.message.contains("existing objects and clients"));
+                return;
+            }
+        }
+        fail("Expected schema type change finding");
     }
 
     @Test public void missingSchemasAndUnmatchedCrdsStayUnknown() throws Exception {
