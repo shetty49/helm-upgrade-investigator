@@ -1,4 +1,58 @@
 #!/bin/sh
+case "$1" in
+  --context=kyverno-*)
+    : > "$WEBHOOK_TEST_MARKER"
+    if [ "$2" != "get" ]; then echo "unexpected operation" >&2; exit 1; fi
+    if [ "$3" = "crd" ]; then
+      case "$4" in
+        clusterpolicies.kyverno.io)
+          if [ "$1" = "--context=kyverno-crd-denied" ]; then
+            echo "CRD access forbidden" >&2
+            exit 1
+          fi
+          version=v1
+          if [ "$1" = "--context=kyverno-unsupported" ]; then version=v3; fi
+          printf '{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"clusterpolicies.kyverno.io"},"spec":{"group":"kyverno.io","scope":"Cluster","names":{"kind":"ClusterPolicy","plural":"clusterpolicies"},"versions":[{"name":"%s","served":true}]}}\n' "$version"
+          exit 0 ;;
+        policies.kyverno.io)
+          if [ "$1" = "--context=kyverno-found" ]; then
+            printf '%s\n' '{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"policies.kyverno.io"},"spec":{"group":"kyverno.io","scope":"Namespaced","names":{"kind":"Policy","plural":"policies"},"versions":[{"name":"v1","served":false},{"name":"v2beta1","served":true}]}}'
+          fi
+          exit 0 ;;
+        cleanuppolicies.kyverno.io|clustercleanuppolicies.kyverno.io|policyexceptions.kyverno.io)
+          exit 0 ;;
+        *) echo "unexpected CRD" >&2; exit 1 ;;
+      esac
+    fi
+    if [ "$3" = "--raw" ]; then
+      case "$4" in
+        '/apis/kyverno.io/v1/clusterpolicies?limit=1')
+          case "$1" in
+            --context=kyverno-denied) echo "list access forbidden" >&2; exit 1 ;;
+            --context=kyverno-malformed) echo '{invalid json'; exit 0 ;;
+            --context=kyverno-missing-metadata)
+              echo '{"apiVersion":"kyverno.io/v1","kind":"ClusterPolicyList","items":[]}'; exit 0 ;;
+            --context=kyverno-incomplete-list)
+              echo '{"apiVersion":"kyverno.io/v1","kind":"ClusterPolicyList","metadata":{"resourceVersion":"1","continue":"next"},"items":[]}'; exit 0 ;;
+            --context=kyverno-invalid-item)
+              echo '{"apiVersion":"kyverno.io/v1","kind":"ClusterPolicyList","metadata":{"resourceVersion":"1"},"items":[{}]}'; exit 0 ;;
+            --context=kyverno-found)
+              echo '{"apiVersion":"kyverno.io/v1","kind":"ClusterPolicyList","metadata":{"resourceVersion":"1"},"items":[{"metadata":{"name":"legacy"}}]}'; exit 0 ;;
+            --context=kyverno-diagnostic)
+              echo "deprecated resource" >&2
+              echo '{"apiVersion":"kyverno.io/v1","kind":"ClusterPolicyList","metadata":{"resourceVersion":"1"},"items":[]}'; exit 0 ;;
+            *)
+              echo '{"apiVersion":"kyverno.io/v1","kind":"ClusterPolicyList","metadata":{"resourceVersion":"1"},"items":[]}'; exit 0 ;;
+          esac ;;
+        '/apis/kyverno.io/v2beta1/policies?limit=1')
+          echo '{"apiVersion":"kyverno.io/v2beta1","kind":"PolicyList","metadata":{"resourceVersion":"1"},"items":[{"metadata":{"name":"legacy","namespace":"other-namespace"}}]}'
+          exit 0 ;;
+        *) echo "unexpected list path" >&2; exit 1 ;;
+      esac
+    fi
+    echo "unexpected arguments" >&2
+    exit 1 ;;
+esac
 if [ "$2" = "create" ]; then
   if [ "$3" != "--dry-run=server" ] || [ "$4" != "-f" ] || [ "$5" != "-" ]; then
     echo "fixture expected server-side CREATE from stdin" >&2

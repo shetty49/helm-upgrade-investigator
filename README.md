@@ -45,6 +45,22 @@ This runs `kubectl get` for each target CRD and webhook configuration and makes 
 
 Successful `kubectl` diagnostics are included as `UNKNOWN` findings; command failures are reported as errors. Review diagnostics and reports before sharing them, as they may contain environment details.
 
+### Opt-in Kyverno legacy policy check
+
+When the target is an unpacked chart named `kyverno`, add `--check-kyverno-legacy-policies` to a cluster-mode comparison:
+
+```sh
+java -jar target/helm-upgrade-investigator-0.1.0-SNAPSHOT.jar \
+  --target ./kyverno-chart --context my-cluster-context \
+  --check-kyverno-legacy-policies --format json
+```
+
+This read-only check looks for existing legacy `kyverno.io` ClusterPolicy, Policy, CleanupPolicy, ClusterCleanupPolicy and PolicyException resources across the cluster. It requires permission to get their CRDs and list each installed kind cluster-wide, including all namespaces. It requests at most one resource per kind and does not include resource names or specs in findings. Kubernetes still returns the resource to the local `kubectl` process; diagnostics can contain environment details.
+
+If a resource is found, the report warns that Kyverno v1.20.0 no longer executes legacy policies and that its default chart guard blocks upgrades while they exist. This is a **conditional warning**, not confirmation that the selected target will block: check the chart's actual version, effective values and upgrade guidance. The chart's `appVersion` is reported as metadata, not independently verified. An unsupported CRD version, missing permission, or unrecognized response is reported as `UNKNOWN`, not as an empty result. If the check successfully finds none, it emits an `INFO` finding. The check is a point-in-time snapshot; it does not evaluate Helm lookups or hooks, establish the effective values, or guarantee an upgrade will succeed. It is not run without the flag.
+
+Cluster comparison itself still needs its usual CRD and webhook read permissions; failures in those existing queries remain errors. Only use trusted kubeconfig files.
+
 ### Opt-in admission behavior tests
 
 Runtime tests send user-supplied **CREATE** requests using `kubectl create --dry-run=server`. Run them only against trusted, disposable test clusters: dry runs invoke admission webhooks and other components that may have external side effects. They require the selected identity to have CREATE and API discovery permissions. A successful dry run does not prove that a particular webhook was invoked.
@@ -99,7 +115,7 @@ For admission webhooks, the checker compares the `webhooks` lists of configurati
 
 For spec and conversion comparisons, an omitted or null `spec.conversion` is treated as equivalent to exactly `strategy: None`, matching Kubernetes' [CRD defaulting](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1/defaults.go). Other server defaults and representation differences may still produce warnings.
 
-This is not a full Kubernetes schema compatibility validator. It does not evaluate CEL, defaults, enums, `additionalProperties`, list semantics, all pruning rules, custom-resource instances, conversion webhook availability, controller behavior, GitOps policies or release-specific instructions. Helm values only affect the opt-in rendering described above. Schema comparisons can contain false positives or miss breaking changes. `storedVersions` is not an inventory of actual objects. Always consult the chart's exact version upgrade guide and test backups and upgrades separately.
+This is not a full Kubernetes schema compatibility validator. It does not evaluate CEL, defaults, enums, `additionalProperties`, list semantics, all pruning rules, conversion webhook availability, controller behavior, GitOps policies or release-specific instructions. The optional Kyverno check only detects the presence of the specified legacy resources; it does not inspect their contents or inventory other custom-resource instances. Helm values only affect the opt-in rendering described above. Schema comparisons can contain false positives or miss breaking changes. `storedVersions` is not an inventory of actual objects. Always consult the chart's exact version upgrade guide and test backups and upgrades separately.
 
 JSON output includes `schemaVersion`, `mode`, input paths, `targetCrdCount`, `targetWebhookConfigurationCount`, `findings` and `complete`. `complete` is false when any uncertainty is reported. A report without warnings is **not** an assurance of safety. CRD specs and diagnostics can contain sensitive data; avoid sharing generated reports without reviewing them.
 

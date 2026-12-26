@@ -216,6 +216,72 @@ public class InvestigatorTest {
         assertTrue(has(new Analyzer().compare(input, input, false), "NO_TARGET_CRDS"));
     }
 
+    @Test public void kyvernoLegacyCheckFindsPoliciesAcrossVersionsAndNamespaces() throws Exception {
+        installFakeKubectl();
+        Path chart = temp.newFolder("kyverno").toPath();
+        Files.write(chart.resolve("Chart.yaml"), "name: kyverno\nappVersion: v1.20.0\n".getBytes(StandardCharsets.UTF_8));
+        String[] args = {"--target", chart.toString(), "--context", "kyverno-found",
+                "--check-kyverno-legacy-policies", "--format", "json", "--allow-unknown"};
+        String output = cliProcess(args, 1);
+        JsonNode report = new ObjectMapper().readTree(output);
+        assertTrue(report.path("checkKyvernoLegacyPolicies").asBoolean());
+        int found = 0;
+        for (JsonNode finding : report.path("findings")) {
+            if ("KYVERNO_LEGACY_POLICY_FOUND".equals(finding.path("code").asText())) found++;
+        }
+        assertEquals(2, found);
+        assertTrue(output.contains("ClusterPolicy"));
+        assertTrue(output.contains("Policy"));
+        assertTrue(output.contains("v1.20.0"));
+        assertTrue(output.contains("KYVERNO_LEGACY_SCOPE"));
+        assertFalse(output.contains("other-namespace"));
+        assertFalse(output.contains("KYVERNO_LEGACY_NONE_FOUND"));
+
+        args[3] = "kyverno-empty";
+        output = cliProcess(args, 0);
+        assertTrue(output.contains("KYVERNO_LEGACY_NONE_FOUND"));
+        assertFalse(output.contains("KYVERNO_LEGACY_POLICY_FOUND"));
+        String[] strict = {"--target", chart.toString(), "--context", "kyverno-empty",
+                "--check-kyverno-legacy-policies", "--format", "json"};
+        assertTrue(cliProcess(strict, 3).contains("KYVERNO_LEGACY_SCOPE"));
+    }
+
+    @Test public void kyvernoLegacyCheckReportsUncertaintyAndRequiresExplicitOptIn() throws Exception {
+        installFakeKubectl();
+        Path chart = temp.newFolder("kyverno").toPath();
+        Files.write(chart.resolve("Chart.yaml"), "name: kyverno\nappVersion: v1.20.0\n".getBytes(StandardCharsets.UTF_8));
+        Path marker = temp.getRoot().toPath().resolve("runtime-marker");
+        String[] withoutCheck = {"--target", chart.toString(), "--context", "kyverno-empty", "--allow-unknown"};
+        cliProcess(withoutCheck, 0);
+        assertFalse(Files.exists(marker));
+        String[] args = {"--target", chart.toString(), "--context", "kyverno-denied",
+                "--check-kyverno-legacy-policies", "--format", "json", "--allow-unknown"};
+        for (String context : new String[]{"kyverno-denied", "kyverno-crd-denied", "kyverno-malformed",
+                "kyverno-invalid-item", "kyverno-unsupported", "kyverno-missing-metadata", "kyverno-incomplete-list"}) {
+            args[3] = context;
+            String output = cliProcess(args, 0);
+            assertTrue(output, output.contains("KYVERNO_LEGACY_CHECK_UNKNOWN"));
+            assertFalse(output, output.contains("KYVERNO_LEGACY_NONE_FOUND"));
+        }
+        args[3] = "kyverno-diagnostic";
+        String output = cliProcess(args, 0);
+        assertTrue(output.contains("KYVERNO_LEGACY_DIAGNOSTIC"));
+        assertTrue(output.contains("KYVERNO_LEGACY_NONE_FOUND"));
+        assertFalse(output.contains("KYVERNO_LEGACY_CHECK_UNKNOWN"));
+        Files.write(chart.resolve("Chart.yaml"), "name: kyverno\n".getBytes(StandardCharsets.UTF_8));
+        args[3] = "kyverno-empty";
+        assertTrue(cliProcess(args, 0).contains("KYVERNO_TARGET_VERSION_UNKNOWN"));
+
+        String[] noContext = {"--target", chart.toString(), "--baseline", chart.toString(),
+                "--check-kyverno-legacy-policies"};
+        assertTrue(cliProcess(noContext, 2).contains("requires --context"));
+        Files.write(chart.resolve("Chart.yaml"), "name: other\n".getBytes(StandardCharsets.UTF_8));
+        assertTrue(cliProcess(args, 2).contains("target chart named kyverno"));
+        String[] runtime = {"--webhook-tests", "unused.yaml", "--context", "kyverno-empty",
+                "--check-kyverno-legacy-policies"};
+        assertTrue(cliProcess(runtime, 2).contains("cannot be combined"));
+    }
+
     @Test public void webhookRuntimeTestsOneOrTwoContextsAndReportsExpectedOutcomes() throws Exception {
         installFakeKubectl();
         file("object.yaml", "apiVersion: example.com/v1\nkind: Widget\nmetadata:\n  name: test\n");

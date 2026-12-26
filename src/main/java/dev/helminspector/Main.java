@@ -14,6 +14,7 @@ public final class Main {
     private static final String USAGE = "Usage: java -jar helm-upgrade-investigator.jar "
             + "--target <chart-directory|crd.yaml> (--baseline <chart-directory|crd.yaml> | --context <kube-context>) "
             + "[--format text|json] [--fail-on-unknown | --allow-unknown] "
+            + "[--check-kyverno-legacy-policies] "
             + "[--render-helm --release <name> --namespace <namespace> "
             + "[--kube-version <version>] [--baseline-values <file>] [--target-values <file>]]\n"
             + "   or: java -jar helm-upgrade-investigator.jar --webhook-tests <cases.yaml> --context <kube-context> "
@@ -33,6 +34,7 @@ public final class Main {
             boolean failOnUnknown = false;
             boolean allowUnknown = false;
             boolean renderHelm = false;
+            boolean checkKyvernoLegacyPolicies = false;
             for (int i = 0; i < args.length; i++) {
                 String arg = args[i];
                 if ("--fail-on-unknown".equals(arg)) {
@@ -48,6 +50,9 @@ public final class Main {
                 } else if ("--render-helm".equals(arg)) {
                     if (renderHelm) throw new IllegalArgumentException("Duplicate option: " + arg);
                     renderHelm = true;
+                } else if ("--check-kyverno-legacy-policies".equals(arg)) {
+                    if (checkKyvernoLegacyPolicies) throw new IllegalArgumentException("Duplicate option: " + arg);
+                    checkKyvernoLegacyPolicies = true;
                 } else if ("--target".equals(arg) || "--baseline".equals(arg) || "--context".equals(arg)
                         || "--format".equals(arg) || "--release".equals(arg) || "--namespace".equals(arg)
                         || "--kube-version".equals(arg) || "--baseline-values".equals(arg) || "--target-values".equals(arg)
@@ -65,6 +70,9 @@ public final class Main {
             }
             if (options.containsKey("--webhook-tests")) {
                 if (renderHelm) throw new IllegalArgumentException("--render-helm cannot be combined with --webhook-tests.");
+                if (checkKyvernoLegacyPolicies) {
+                    throw new IllegalArgumentException("--check-kyverno-legacy-policies cannot be combined with --webhook-tests.");
+                }
                 return runWebhookTests(options, allowUnknown, out);
             }
             if (options.containsKey("--compare-context")) {
@@ -92,6 +100,13 @@ public final class Main {
             }
             Path targetPath = Paths.get(options.get("--target"));
             Path baselinePath = context == null ? Paths.get(options.get("--baseline")) : null;
+            String kyvernoVersion = null;
+            if (checkKyvernoLegacyPolicies) {
+                if (context == null) {
+                    throw new IllegalArgumentException("--check-kyverno-legacy-policies requires --context.");
+                }
+                kyvernoVersion = KyvernoLegacy.targetVersion(targetPath);
+            }
             if (renderHelm) {
                 String release = options.get("--release");
                 if (release == null || release.length() > 53
@@ -115,6 +130,9 @@ public final class Main {
             Input baseline = context == null ? readInput(baselinePath, renderHelm, options, "--baseline-values", false)
                     : Cluster.read(target, context);
             List<Finding> findings = new Analyzer().compare(baseline, target, context != null);
+            if (checkKyvernoLegacyPolicies) {
+                findings.addAll(KyvernoLegacy.check(context, kyvernoVersion));
+            }
             boolean warnings = false;
             boolean unknowns = false;
             for (Finding finding : findings) {
@@ -125,6 +143,7 @@ public final class Main {
             report.put("schemaVersion", 1);
             report.put("mode", context == null ? "offline" : "cluster");
             if (renderHelm) report.put("renderHelm", true);
+            if (checkKyvernoLegacyPolicies) report.put("checkKyvernoLegacyPolicies", true);
             if (context != null) {
                 report.put("context", context);
             }
