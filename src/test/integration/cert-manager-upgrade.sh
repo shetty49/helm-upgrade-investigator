@@ -62,7 +62,7 @@ kubectl --context "$HELM_INSPECTOR_TEST_CONTEXT" create --dry-run=server -f src/
 jq -n --arg manifest "$PWD/src/test/resources/cert-manager/duplicate.yaml" \
   '{cases: [{name: "duplicate-dns", manifest: $manifest, expected: {outcome: "accepted"}}]}' \
   > "$RUNNER_TEMP/runtime-before.json"
-java -jar target/helm-upgrade-investigator-0.1.0-SNAPSHOT.jar \
+java -jar target/helm-upgrade-investigator-0.1.0-rc.1.jar \
   --webhook-tests "$RUNNER_TEMP/runtime-before.json" --context "$HELM_INSPECTOR_TEST_CONTEXT" \
   --format json --allow-unknown > "$RUNNER_TEMP/runtime-before-report.json"
 jq -e '.cases[0].primary.outcome == "accepted" and .cases[0].primary.matchesExpected == true' \
@@ -74,7 +74,7 @@ if [ -n "$compare_context" ]; then
   jq '.cases[0].compareExpected = {outcome: "denied", webhook: "webhook.cert-manager.io"}' \
     "$RUNNER_TEMP/runtime-before.json" > "$RUNNER_TEMP/runtime-compare.json"
   status=0
-  java -jar target/helm-upgrade-investigator-0.1.0-SNAPSHOT.jar \
+  java -jar target/helm-upgrade-investigator-0.1.0-rc.1.jar \
     --webhook-tests "$RUNNER_TEMP/runtime-compare.json" --context "$HELM_INSPECTOR_TEST_CONTEXT" \
     --compare-context "$compare_context" --format json --allow-unknown > "$RUNNER_TEMP/runtime-compare-report.json" || status=$?
   if [ "$status" -ne 1 ]; then
@@ -89,7 +89,7 @@ fi
 
 check_report() {
   status=0
-  java -jar target/helm-upgrade-investigator-0.1.0-SNAPSHOT.jar \
+  java -jar target/helm-upgrade-investigator-0.1.0-rc.1.jar \
     --target "$new/cert-manager" --context "$HELM_INSPECTOR_TEST_CONTEXT" \
     --render-helm --release cert-manager --namespace cert-manager --kube-version 1.36.4 \
     --target-values src/test/resources/cert-manager/values.yaml --format json > "$1" || status=$?
@@ -111,7 +111,7 @@ kubectl --context "$HELM_INSPECTOR_TEST_CONTEXT" get validatingwebhookconfigurat
       .webhooks[0].failurePolicy = (if .webhooks[0].failurePolicy == "Fail" then "Ignore" else "Fail" end)
     end' > "$RUNNER_TEMP/changed-webhook.json"
 status=0
-java -jar target/helm-upgrade-investigator-0.1.0-SNAPSHOT.jar \
+java -jar target/helm-upgrade-investigator-0.1.0-rc.1.jar \
   --target "$RUNNER_TEMP/changed-webhook.json" --context "$HELM_INSPECTOR_TEST_CONTEXT" \
   --format json > "$RUNNER_TEMP/changed-webhook-report.json" || status=$?
 if [ "$status" -ne 3 ]; then
@@ -163,7 +163,7 @@ if ! grep -F 'spec.dnsNames[1]: Duplicate value' "$RUNNER_TEMP/duplicate-check.t
 fi
 jq '.cases[0].expected = {outcome: "denied", webhook: "webhook.cert-manager.io"}' \
   "$RUNNER_TEMP/runtime-before.json" > "$RUNNER_TEMP/runtime-after.json"
-java -jar target/helm-upgrade-investigator-0.1.0-SNAPSHOT.jar \
+java -jar target/helm-upgrade-investigator-0.1.0-rc.1.jar \
   --webhook-tests "$RUNNER_TEMP/runtime-after.json" --context "$HELM_INSPECTOR_TEST_CONTEXT" \
   --format json --allow-unknown > "$RUNNER_TEMP/runtime-after-report.json"
 jq -e '.cases[0].primary.outcome == "denied" and .cases[0].primary.matchesExpected == true' \

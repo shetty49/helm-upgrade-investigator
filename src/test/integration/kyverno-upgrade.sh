@@ -44,7 +44,7 @@ helm --kube-context "$HELM_INSPECTOR_TEST_CONTEXT" install kyverno "$work/old/ky
 
 check_report() {
   status=0
-  java -jar target/helm-upgrade-investigator-0.1.0-SNAPSHOT.jar \
+  java -jar target/helm-upgrade-investigator-0.1.0-rc.1.jar \
     --target "$work/new/kyverno" --context "$HELM_INSPECTOR_TEST_CONTEXT" \
     --render-helm --release kyverno --namespace kyverno --kube-version 1.35.8 \
     --target-values src/test/resources/kyverno/values.yaml --check-kyverno-legacy-policies \
