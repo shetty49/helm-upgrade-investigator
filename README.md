@@ -105,7 +105,7 @@ KUBECONFIG=/path/to/test-kubeconfig HELM_INSPECTOR_TEST_CONTEXT=your-test-contex
 
 The test only reads the cluster; setting up and removing the test CRD are separate operations. Never install test CRDs in a production cluster.
 
-GitHub Actions runs the Java 8 build and tests on pushes and pull requests. Integration jobs create disposable kind clusters: one exercises a pinned cert-manager upgrade including certificate issuance and a webhook validation change; another checks a Kyverno legacy-policy warning, restricted permissions and the actual upgrade guard. The Kyverno test uses a reduced, non-HA admission-only installation. The jobs download public charts and container images; no AWS account or existing cluster credentials are required. These tests modify their disposable clusters and must never be pointed at a real environment.
+GitHub Actions runs the Java 8 build and tests on pushes and pull requests. A separate workflow validates all GitHub Actions workflows with a pinned `actionlint`; configure it as a required pull-request check to enforce validation before merging. Integration jobs create disposable kind clusters: one exercises a pinned cert-manager upgrade including certificate issuance and a webhook validation change; another checks a Kyverno legacy-policy warning, restricted permissions and the actual upgrade guard. The Kyverno test uses a reduced, non-HA admission-only installation. The jobs download public charts and container images; no AWS account or existing cluster credentials are required. These tests modify their disposable clusters and must never be pointed at a real environment.
 
 ## Findings and limitations
 
@@ -132,4 +132,4 @@ No telemetry, AI provider, or automatic upgrade is included. This project is not
 
 ## Contributing
 
-Build and run the offline suite with `mvn clean verify` on Java 8 or later. Set `HELM_INSPECTOR_TEST_HELM=yes` to include a local Helm rendering test. Add focused regression tests for changes, describe any remaining uncertainty, and avoid committing credentials or cluster reports. The live test is opt-in; the CI upgrade tests are intended only for their disposable kind clusters.
+Build and run the offline suite with `mvn clean verify` on Java 8 or later. Set `HELM_INSPECTOR_TEST_HELM=yes` to include a local Helm rendering test. If `actionlint` is installed, run `actionlint -shellcheck= -pyflakes=` from the repository root to reproduce workflow validation. Add focused regression tests for changes, describe any remaining uncertainty, and avoid committing credentials or cluster reports. The live test is opt-in; the CI upgrade tests are intended only for their disposable kind clusters.
